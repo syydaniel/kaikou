@@ -1,18 +1,5 @@
 #!/usr/bin/env python3
-"""开口的录音页：照着一份录音清单（JSON）一条一条录，自动命名、保存，每条录完马上量音量、底噪、信噪比，
-再用 Whisper 转回文字和稿子比对。只监听 127.0.0.1，录音只存在这台电脑上。
-
-用法：
-  python server.py --list recorder_list.json --out ref/raw [--port 8765] [--lang zh|en] [--no-asr]
-清单格式和每种条目（read / free / room / env / import）的写法见同目录的 README.md。
-
-输出（都在 --out 里）：
-  <条目>_<序号>.wav   每一条录音（页面录的是 48 kHz 24 bit 单声道）；照稿念的条目旁边有同名 .txt，是一字不差的稿子
-  takes.json          每一条的测量结果和识别结果
-  skipped.json        跳过的条目
-  _old/               重录时被换下来的旧录音
-  _orig/              导入的原始文件（比如手机录的 m4a）
-"""
+"""Serve the local reference recorder. See README.md for the recording list format."""
 import argparse
 import difflib
 import json
@@ -44,14 +31,15 @@ DEFAULT_TH = {
     "tail_drop_min": 6.0,   # 字尾 120 毫秒内电平掉不到这么多，说明回声偏重
 }
 
-ap = argparse.ArgumentParser(description="开口录音页")
-ap.add_argument("--list", default=str(HERE / "list_zh.json"), help="录音清单 JSON")
-ap.add_argument("--out", default="ref/raw", help="录音保存到哪个文件夹")
+ap = argparse.ArgumentParser(description="English-TTS reference recorder")
+ap.add_argument("--list", help="Recording list JSON (defaults to the bundled English list)")
+ap.add_argument("--out", default="ref/raw", help="Output directory for recordings")
 ap.add_argument("--port", type=int, default=8765)
-ap.add_argument("--lang", choices=["zh", "en"], help="录音的语言，默认用清单里写的")
-ap.add_argument("--asr", default="mlx-community/whisper-large-v3-turbo", help="Whisper 模型")
-ap.add_argument("--no-asr", action="store_true", help="不做文字核对（没有 mlx-whisper 时自动关闭）")
+ap.add_argument("--lang", choices=["zh", "en"], help="Language for transcription. Defaults to the list language.")
+ap.add_argument("--asr", default="mlx-community/whisper-large-v3-turbo", help="Whisper checkpoint")
+ap.add_argument("--no-asr", action="store_true", help="Disable transcription and script checks")
 A = ap.parse_args()
+A.list = A.list or str(HERE / f"list_{A.lang or 'en'}.json")
 
 OUT = Path(A.out).expanduser().resolve()
 OLD, ORIG = OUT / "_old", OUT / "_orig"
@@ -68,7 +56,7 @@ asr_note = {"status": "off" if A.no_asr else "loading"}
 
 def load_list(path):
     cfg = json.loads(Path(path).read_text("utf-8"))
-    lang = A.lang or cfg.get("lang", "zh")
+    lang = A.lang or cfg.get("lang", "en")
     th = {**DEFAULT_TH, **cfg.get("thresholds", {})}
     places = cfg.get("places", {})
     items, slots, groups, keys = [], {}, {}, set()
@@ -77,9 +65,9 @@ def load_list(path):
         it = dict(raw)
         k, typ = it.get("key", ""), it.get("type", "")
         if not KEY_RE.match(k) or k in keys:
-            sys.exit(f"清单里的 key 不对或重复：{k!r}（字母开头，只用字母、数字和 -，最多 24 个字符）")
+            sys.exit(f"Invalid or duplicate item key {k!r}. Start with a letter and use up to 24 letters, digits, or hyphens.")
         if typ not in TYPES:
-            sys.exit(f"{k}：type 只能是 {', '.join(TYPES)}")
+            sys.exit(f"{k}: valid item types are {', '.join(TYPES)}")
         keys.add(k)
         place = it.get("place", place)          # 不写 place 就沿用上一条的地点（清单顺序就是录音顺序）
         it["place"] = place
@@ -91,14 +79,14 @@ def load_list(path):
             if "text" not in it and g in groups:
                 it["text"] = groups[g]
             if not it.get("text"):
-                sys.exit(f"{k}：env 条目要有 text，或者和同一 group 里前面的条目共用 text")
+                sys.exit(f"{k}: provide text for this env item or for an earlier item in the same group.")
             if g in groups and groups[g] != it["text"]:
-                sys.exit(f"{k}：同一 group（{g}）的 env 条目，text 必须完全一样")
+                sys.exit(f"{k}: env items in group {g!r} must use the same text.")
             groups.setdefault(g, it["text"])
         if typ == "read" and not (it.get("text") or it.get("lines")):
-            sys.exit(f"{k}：read 条目要有 text 或 lines")
+            sys.exit(f"{k}: read items need text or lines.")
         if typ == "free" and not it.get("prompts"):
-            sys.exit(f"{k}：free 条目要有 prompts")
+            sys.exit(f"{k}: free items need prompts.")
         if typ == "read" and it.get("lines"):
             ss = [{"n": i + 1, "text": t} for i, t in enumerate(it["lines"])]
         elif typ == "free":
@@ -109,7 +97,7 @@ def load_list(path):
             n = int(it.get("takes", 3 if typ == "read" else 1))
             ss = [{"n": i + 1, **({"text": it["text"]} if typ in ("read", "env") else {})} for i in range(n)]
         if not 1 <= len(ss) <= 20:
-            sys.exit(f"{k}：每个条目 1 到 20 条")
+            sys.exit(f"{k}: an item must have 1 to 20 slots.")
         it.setdefault("min_sec", {"room": 5, "free": 25, "import": 5}.get(typ, 3 if it.get("lines") else 7))
         for s in ss:
             s["id"] = f"{k}_{s['n']}"
@@ -117,7 +105,7 @@ def load_list(path):
         it["slots"] = ss
         items.append(it)
     if not any(i["type"] == "room" for i in items):
-        print("提示：清单里没有 room 条目，页面就量不了房间底噪", file=sys.stderr)
+        print("Add a room item to measure the room noise floor.", file=sys.stderr)
     return cfg, lang, th, places, items, slots
 
 
@@ -266,7 +254,7 @@ def analyze_voice(y, sr, it, text):
 def analyze(path, slot):
     y, sr, ch = read_mono(path)
     if len(y) < sr * 0.5:
-        raise ValueError("录音不到半秒")
+        raise ValueError("Recording is shorter than half a second.")
     it = slot["item"]
     res = analyze_room(y, sr, it) if it["type"] == "room" else analyze_voice(y, sr, it, slot.get("text", ""))
     res["channels"] = ch
@@ -369,7 +357,7 @@ def whisper_worker():
         asr_note["status"] = "ready"
     except Exception as e:
         asr_note.update(status="off", error=str(e)[:200])
-        print(f"文字核对关闭：{e}", file=sys.stderr, flush=True)
+        print(f"Transcription disabled: {e}", file=sys.stderr, flush=True)
         while True:
             name, stamp = jobs.get()
             with lock:
@@ -416,7 +404,7 @@ def to_wav(src, dst):
     elif shutil.which("afconvert"):
         cmd = ["afconvert", "-f", "WAVE", "-d", "LEI24", str(src), str(dst)]
     else:
-        raise RuntimeError("读不了这种格式，先转成 WAV 再导入")
+        raise RuntimeError("Convert the file to WAV before importing it.")
     subprocess.run(cmd, check=True, capture_output=True, timeout=120)
 
 
@@ -545,7 +533,7 @@ class Handler(BaseHTTPRequestHandler):
             for p in (tmp, orig):
                 if p:
                     p.unlink(missing_ok=True)
-            return self.send_json({"error": f"读不了这段音频：{str(e)[:160]}"}, 400)
+            return self.send_json({"error": f"Could not read audio: {str(e)[:160]}"}, 400)
 
 
 if __name__ == "__main__":
@@ -555,7 +543,7 @@ if __name__ == "__main__":
     if not A.no_asr:
         threading.Thread(target=whisper_worker, daemon=True).start()
     n = len(SLOTS)
-    print(f"清单：{A.list}（{len(ITEMS)} 组，{n} 条）", flush=True)
-    print(f"保存到：{OUT}", flush=True)
-    print(f"打开 http://127.0.0.1:{PORT}", flush=True)
+    print(f"List: {A.list} ({len(ITEMS)} groups, {n} takes)", flush=True)
+    print(f"Saving to {OUT}", flush=True)
+    print(f"Open http://127.0.0.1:{PORT}", flush=True)
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>盲听打分</title>
+<title>Blind audition</title>
 <style>
 :root{
   --bg:#f6f6f4;--card:#ffffff;--ink:#1b1c1e;--muted:#6b6d72;--line:#e3e3df;
@@ -56,7 +56,7 @@ kbd{font:12px ui-monospace,Menlo,monospace;opacity:.65;margin-left:6px}
 .lvl{width:8px;flex:none;border-radius:4px;background:var(--soft);position:relative;overflow:hidden}
 .lvl i{position:absolute;left:0;right:0;bottom:0;height:0;background:var(--ok);border-radius:4px}
 .rate{display:flex;gap:2px;align-items:center;flex-wrap:wrap}
-.rate .rl{font-size:14px;color:var(--muted);width:78px}
+.rate .rl{font-size:14px;color:var(--muted);width:116px}
 .star{border:0;background:none;padding:0 3px;font-size:25px;line-height:1.1;color:var(--bar);border-radius:6px}
 .star:hover:not(:disabled){border:0}
 .star.on,.star.hov{color:var(--ink)}
@@ -99,8 +99,8 @@ kbd{font:12px ui-monospace,Menlo,monospace;opacity:.65;margin-left:6px}
 <body>
 <div class="wrap">
   <header>
-    <h1>盲听打分</h1>
-    <div class="sub"><span id="roundName"></span> · 声音和打分只在这台电脑上</div>
+    <h1>Blind audition</h1>
+    <div class="sub"><span id="roundName"></span> · Audio and scores stay on this computer</div>
   </header>
 
   <section class="card intro" id="intro">
@@ -110,7 +110,7 @@ kbd{font:12px ui-monospace,Menlo,monospace;opacity:.65;margin-left:6px}
   </section>
 
   <section class="card" id="textCard">
-    <div class="lab">试听稿（你没念过的一段）</div>
+    <div class="lab">Audition script</div>
     <p class="script" id="text"></p>
     <div class="realrow" id="realRow" hidden></div>
   </section>
@@ -127,18 +127,18 @@ kbd{font:12px ui-monospace,Menlo,monospace;opacity:.65;margin-left:6px}
 const $ = s => document.querySelector(s);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const mmss = t => { t = Math.max(0, t || 0); return Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0'); };
-const BIN = 0.25;            // "听了多少"按 0.25 秒一格记
-const HEARD_OK = 0.6;        // 听到六成算听过
+const BIN = 0.25;            // Track playback coverage in quarter-second bins
+const HEARD_OK = 0.6;        // Treat 60% playback as heard
 const RATES = [
-  {key:'like', label:'像不像我', low:'不像', high:'很像'},
-  {key:'natural', label:'自然程度', low:'机器感', high:'很自然'},
+  {key:'like', label:'Sounds like me', low:'Different', high:'Very similar'},
+  {key:'natural', label:'Naturalness', low:'Robotic', high:'Natural'},
 ];
 
 let S = null, D = {cards:{}};
 let actx = null, an = null, active = null;
-const P = {};                // 'real' 或 '1'…'n' → 播放器
+const P = {};                // Players by candidate number or 'real'
 
-// ---------- 草稿：选定之前的打分存在这个浏览器里，刷新不丢 ----------
+// ---------- Keep scores in the browser until a take is chosen ----------
 const draftKey = () => 'kaikou-audition:' + S.key;
 function loadDraft(){
   try { D = JSON.parse(localStorage.getItem(draftKey())) || {cards:{}}; } catch { D = {cards:{}}; }
@@ -150,7 +150,7 @@ function saveDraft(){
 }
 const card = n => (D.cards[n] = D.cards[n] || {});
 
-// ---------- 播放 ----------
+// ---------- Playback ----------
 function audio(){
   if (!actx){
     actx = new (window.AudioContext || window.webkitAudioContext)();
@@ -217,7 +217,7 @@ function seek(key, frac){
   play(key);
 }
 
-// ---------- 波形和电平 ----------
+// ---------- Waveforms and meters ----------
 function sizeCanvas(p){
   const c = p.ui.canvas, r = c.getBoundingClientRect();
   c.width = Math.max(1, Math.round(r.width * devicePixelRatio)); c.height = Math.max(1, Math.round(r.height * devicePixelRatio));
@@ -276,20 +276,20 @@ function loop(){
   requestAnimationFrame(loop);
 }
 
-// ---------- 卡片 ----------
+// ---------- Candidate cards ----------
 function playerUI(parent, key, title, n){
   const top = el('div', 'top');
   const b = el('b', '', title);
   const btn = el('button', 'play');
-  btn.append(el('span', '', '播放'));
+  btn.append(el('span', '', 'Play'));
   if (n) btn.append(el('kbd', '', n));
   btn.onclick = e => { e.currentTarget.blur(); toggle(key); };
-  const time = el('span', 'time', '加载中…');
+  const time = el('span', 'time', 'Loading…');
   const heard = el('span', 'heard');
   top.append(b, btn, time, heard);
   const wave = el('div', 'wave');
   const canvas = el('canvas');
-  canvas.setAttribute('aria-label', title + ' 的波形，点一下跳到那里');
+  canvas.setAttribute('aria-label', title + ' waveform. Click to seek.');
   canvas.onclick = e => { const r = canvas.getBoundingClientRect(); seek(key, (e.clientX - r.left) / r.width); };
   const lvl = el('div', 'lvl'), li = el('i');
   lvl.append(li); lvl.setAttribute('aria-hidden', 'true');
@@ -300,13 +300,13 @@ function playerUI(parent, key, title, n){
 
 function paint(p){
   const u = p.ui;
-  if (p.err){ u.time.textContent = '读不了这段音频'; return; }
+  if (p.err){ u.time.textContent = 'Could not load this audio'; return; }
   if (!p.buf) return;
-  u.label.textContent = p.playing ? '暂停' : '播放';
+  u.label.textContent = p.playing ? 'Pause' : 'Play';
   u.time.textContent = mmss(pos(p)) + ' / ' + mmss(p.buf.duration);
   if (p.key !== 'real'){
     const f = heardFrac(p);
-    u.heard.textContent = f > 0 ? '听了 ' + Math.round(f * 100) + '%' : '还没听';
+    u.heard.textContent = f > 0 ? Math.round(f * 100) + '% played' : 'Unplayed';
     u.root.classList.toggle('playing', p.playing);
   }
 }
@@ -318,7 +318,7 @@ function rateRow(n, r){
   const show = upto => btns.forEach((b, i) => { b.classList.toggle('on', i < (card(n)[r.key] || 0)); b.classList.toggle('hov', i < upto); });
   for (let v = 1; v <= 5; v++){
     const b = el('button', 'star', '★');
-    b.setAttribute('aria-label', r.label + ' ' + v + ' 星');
+    b.setAttribute('aria-label', r.label + ' ' + v + ' stars');
     b.onmouseenter = () => { if (!b.disabled) show(v); };
     b.onclick = e => {
       e.currentTarget.blur();
@@ -336,17 +336,17 @@ function rateRow(n, r){
 function buildCard(c){
   const n = String(c.n);
   const sec = el('section', 'card cand'); sec.id = 'card' + n;
-  const ui = playerUI(sec, n, '第 ' + n + ' 版', c.n <= 9 ? n : '');
+  const ui = playerUI(sec, n, 'Take ' + n, c.n <= 9 ? n : '');
   ui.root = sec;
   const name = el('span', 'chip ok mono'); name.hidden = true; ui.name = name;
-  const pick = el('button', 'pick', '就选这个');
+  const pick = el('button', 'pick', 'Choose this take');
   pick.onclick = e => { e.currentTarget.blur(); choose(c.n, pick); };
   ui.top.append(name, pick); ui.pick = pick;
   ui.rows = RATES.map(r => { const row = rateRow(n, r); sec.append(row); return row; });
   const note = el('input', 'note');
   note.type = 'text'; note.maxLength = 300;
-  note.placeholder = '听着哪里不对劲：哪个字念错、哪里太快、有没有回声或杂音（可不填）';
-  note.setAttribute('aria-label', '第 ' + n + ' 版的备注');
+  note.placeholder = 'Optional notes on pronunciation, pace, room echo, or noise';
+  note.setAttribute('aria-label', 'Notes for take ' + n);
   note.value = (D.cards[n] && D.cards[n].note) || '';
   note.oninput = () => { card(n).note = note.value; saveDraft(); };
   sec.append(note); ui.note = note;
@@ -355,15 +355,15 @@ function buildCard(c){
   loadPlayer(n, '/api/audio/' + n, ui);
 }
 
-// ---------- 选定和揭晓 ----------
+// ---------- Selection and reveal ----------
 let confirmTimer = null;
 async function choose(n, btn){
   const unheard = S.cards.filter(c => heardFrac(P[c.n]) < HEARD_OK).length;
   if (unheard && !btn.classList.contains('confirm')){
-    document.querySelectorAll('.pick.confirm').forEach(b => { b.classList.remove('confirm'); b.textContent = '就选这个'; });
-    btn.classList.add('confirm'); btn.textContent = '还有 ' + unheard + ' 个没听完，再点一次确定';
+    document.querySelectorAll('.pick.confirm').forEach(b => { b.classList.remove('confirm'); b.textContent = 'Choose this take'; });
+    btn.classList.add('confirm'); btn.textContent = unheard + ' takes still to review. Click again to confirm.';
     clearTimeout(confirmTimer);
-    confirmTimer = setTimeout(() => { btn.classList.remove('confirm'); btn.textContent = '就选这个'; }, 5000);
+    confirmTimer = setTimeout(() => { btn.classList.remove('confirm'); btn.textContent = 'Choose this take'; }, 5000);
     return;
   }
   clearTimeout(confirmTimer);
@@ -384,8 +384,8 @@ async function choose(n, btn){
     reveal(true);
   } catch (e){
     document.querySelectorAll('.pick').forEach(b => b.disabled = false);
-    btn.classList.remove('confirm'); btn.textContent = '就选这个';
-    showErr('没存上：' + e.message + '，再点一次试试');
+    btn.classList.remove('confirm'); btn.textContent = 'Choose this take';
+    showErr('Could not save (' + e.message + '). Click again to retry.');
   }
 }
 
@@ -393,28 +393,28 @@ function showErr(t){ const e = $('#err'); e.textContent = t; e.hidden = !t; }
 
 function starText(v){
   const s = el('span');
-  s.setAttribute('aria-label', v ? v + ' 星' : '没打分');
+  s.setAttribute('aria-label', v ? v + ' stars' : 'Unrated');
   s.append(el('b', '', '★'.repeat(v || 0)), el('i', '', '★'.repeat(5 - (v || 0))));
   return s;
 }
 
 function metaText(r){
   if (!r.ref) return '';
-  return ['参考 ' + r.ref, r.model_label, r.variant].filter(Boolean).join(' · ');
+  return ['Reference ' + r.ref, r.model_label, r.variant].filter(Boolean).join(' · ');
 }
 
-function q(path){   // 命令里的路径有空格就加引号；引号里的 ~ 不会展开，换成 $HOME
-  if (!/[\s'"()&;$]/.test(path)) return path;
-  return path.startsWith('~/') ? '"$HOME/' + path.slice(2) + '"' : '"' + path + '"';
+function q(path){
+  if (/^[A-Za-z0-9_./=-]+$/.test(path)) return path;
+  return "'" + path.replaceAll("'", "'\\''") + "'";
 }
 
 function cmdBox(text){
   const box = el('div', 'cmd', text);
-  const b = el('button', '', '复制');
+  const b = el('button', '', 'Copy');
   b.onclick = async () => {
-    try { await navigator.clipboard.writeText(text); b.textContent = '已复制'; }
-    catch { b.textContent = '复制不了，手动选'; }
-    setTimeout(() => { b.textContent = '复制'; }, 1600);
+    try { await navigator.clipboard.writeText(text); b.textContent = 'Copied'; }
+    catch { b.textContent = 'Select text to copy'; }
+    setTimeout(() => { b.textContent = 'Copy'; }, 1600);
   };
   box.append(b);
   return box;
@@ -428,7 +428,7 @@ function reveal(fresh){
   $('#intro').hidden = true;
   showErr('');
 
-  // 卡片：显示真名，打分定住
+  // Reveal candidate names and lock the scores
   S.cards.forEach(c => {
     const r = byNum[c.n], u = P[String(c.n)].ui;
     u.name.textContent = r.id; u.name.hidden = false;
@@ -440,48 +440,48 @@ function reveal(fresh){
       row._btns.forEach((b, k) => { b.disabled = true; b.classList.toggle('on', k < v); b.classList.remove('hov'); });
     });
     u.note.value = r.note || ''; u.note.readOnly = true;
-    if (!r.note) u.note.placeholder = '（没写备注）';
+    if (!r.note) u.note.placeholder = 'No notes';
   });
 
-  // 揭晓表：按两项分加起来排
+  // Rank candidates by combined score
   const box = $('#reveal'); box.innerHTML = ''; box.hidden = false;
   const head = el('div', 'rhead');
-  const h = el('div'); h.append(el('h2', '', '揭晓'));
-  h.append(el('div', 'sub', '按两项分加起来排，满分 10 分。你选的是第 ' + win.number + ' 版：' + win.id + '。'));
-  const again = el('button', '', '重新盲听这一轮');
+  const h = el('div'); h.append(el('h2', '', 'Results'));
+  h.append(el('div', 'sub', 'Scores are out of 10. You chose take ' + win.number + ' (' + win.id + ').'));
+  const again = el('button', '', 'Shuffle and listen again');
   again.onclick = reshuffle;
   head.append(h, again);
   box.append(head);
   if (rows[0] && !rows[0].chosen && rows[0].total && rows[0].total > (win.total || 0)){
-    box.append(el('div', 'sub', '你选的不是总分最高的那个，这很正常：打分是一项一项地比，挑的时候听的是整体。以你挑的为准。'));
+    box.append(el('div', 'sub', 'Your choice is saved as the winner. The scores show how you rated each quality.'));
   }
   const list = el('div', 'rows');
   rows.forEach((r, i) => {
     const row = el('div', 'rrow' + (r.chosen ? ' mine' : ''));
-    row.append(el('div', 'rank', String(i + 1)), el('div', 'ver', '第 ' + r.number + ' 版'));
+    row.append(el('div', 'rank', String(i + 1)), el('div', 'ver', 'Take ' + r.number));
     const who = el('div', 'who');
     const nm = el('div', 'mono', r.id);
     who.append(nm);
-    const meta = [metaText(r), '听了 ' + Math.round((r.heard || 0) * 100) + '%'].filter(Boolean).join(' · ');
+    const meta = [metaText(r), Math.round((r.heard || 0) * 100) + '% played'].filter(Boolean).join(' · ');
     who.append(el('div', 'meta', meta));
-    if (r.note) who.append(el('div', 'rnote', '备注：' + r.note));
-    if (r.chosen) nm.append(' ', el('span', 'chip ok', '你选的'));
+    if (r.note) who.append(el('div', 'rnote', 'Notes: ' + r.note));
+    if (r.chosen) nm.append(' ', el('span', 'chip ok', 'Your pick'));
     const sc = el('div', 'sc');
     RATES.forEach(x => { const s = el('span', '', x.label + ' '); s.append(starText(r[x.key])); sc.append(s); });
     const tot = el('div', 'tot');
-    if (r.total == null) tot.append(el('small', '', '没打分'));
+    if (r.total == null) tot.append(el('small', '', 'Unrated'));
     else tot.append(String(r.total), el('small', '', ' / 10'));
     row.append(who, sc, tot);
     list.append(row);
   });
   box.append(list);
-  box.append(el('div', 'sub', '想隔几天换个耳朵再听：点「重新盲听这一轮」，会重新打乱、藏起名字；下次选定时，这次的结果改名成 picks.prev.json。'));
+  box.append(el('div', 'sub', 'Shuffling hides the names again. Your next selection archives these scores as picks.prev.json.'));
 
-  // 再来一轮
+  // Follow-up round
   renderAgain(win);
 
   const d = $('#done');
-  d.textContent = '已存到 ' + S.dir + '/picks.json' + (S.saved_prev ? '，上一份改名成 picks.prev.json' : '') + '。回到对话告诉我一声就行。';
+  d.textContent = 'Saved to ' + S.dir + '/picks.json.' + (S.saved_prev ? ' Previous scores are in picks.prev.json.' : '');
   d.hidden = false;
   if (fresh) d.scrollIntoView({behavior:'smooth', block:'start'});
 }
@@ -490,28 +490,34 @@ function renderAgain(win){
   const box = $('#again'); box.innerHTML = ''; box.hidden = false;
   const T = S.tools, dir = S.dir, nxt = S.next_dir;
   const stem = win.ref ? win.ref + '__' + win.model : win.id;
-  const textArg = S.text_file ? dir + '/' + S.text_file : '试听稿.txt';
-  box.append(el('h2', '', '再来一轮'));
-  box.append(el('p', '', '赢家是 ' + win.id + (win.ref ? '（' + metaText(win) + '）' : '') +
-    '。分数挨得近的几个，差别可能只是这一遍的运气。想再细一点，就拿赢家做几个变体，和它原样放在一起，再盲听一轮：'));
+  const model = (win.model || 'qwen').toLowerCase();
+  const textArg = S.text_file ? dir + '/' + S.text_file : 'audition.txt';
+  box.append(el('h2', '', 'Follow-up round'));
+  box.append(el('p', '', 'Compare a few variants against ' + win.id + (win.ref ? ' (' + metaText(win) + ')' : '') + ' in another blind round.'));
   const ul = el('ul');
   const li = (...parts) => { const x = el('li'); x.append(...parts); ul.append(x); };
   const code = t => el('code', '', t);
-  li('温度：', code('--temperature 0.7'), ' 和 ', code('1.1'), ' 各配一遍（默认 0.9）。低一点更稳，高一点起伏更大。');
-  li('清理过的参考：回声重就用 ', code('ref_prep.py --wpe'), ' 去混响，或者换成降噪以后的那一版。');
-  li('参考加快：', code('--ref-tempo 1.05'), '，克隆出来的语速跟着快一点。');
-  li('同样的设置原样再配一遍：看赢的是设置，还是这一遍运气好。');
-  li('赢家原样放进去当对照：新的版本都赢不了它，就说明不用再改。');
+  if (model === 'drama3'){
+    li('Keep the words and reference fixed. Change one voice direction or try ', code('--expressiveness 0.65'), '.');
+  } else if (model === 'qwen'){
+    li('Try ', code('--temperature 0.7'), ' and ', code('--temperature 1.1'), '.');
+    li('Test a slightly faster reference with ', code('--ref-tempo 1.05'), '.');
+  }
+  li('Compare a cleaner reference. Use ', code('ref_prep.py --wpe'), ' if room reflections are audible.');
+  li('Generate a fresh take with the same settings to test consistency.');
+  li('Include the previous winner as a control.');
   box.append(ul);
   box.append(cmdBox(
     'python ' + q(T + '/audition/make_round.py') + ' ' + q(nxt) + ' --text ' + q(textArg) + ' \\\n' +
     '  ' + q(dir + '/' + win.id + '.wav') + ' \\\n' +
-    '  ' + stem + '__t07=新配的.wav ' + stem + '__wpe=新配的.wav\n' +
+    '  ' + q(stem + '__variant=variant.wav') + ' ' + q(stem + '__wpe=clean-reference.wav') + '\n' +
     'python ' + q(T + '/audition/server.py') + ' ' + q(nxt)));
-  box.append(el('p', '', '落选的版本别删，下一轮可能还要拿来对照。定下来以后，正式配音（第三步）时加 --save-voice，把赢家的参考段和参数存成声音包，以后用 --voice 直接调：'));
-  box.append(cmdBox('python ' + q(T + '/voice.py') + ' script.txt vo --ref <' + (win.ref || win.id) + ' 的参考段> --save-voice voice/我的声音'));
-  if (win.model && win.model.toLowerCase() !== 'qwen'){
-    box.append(el('p', 'sub', 'voice.py 目前只接千问。赢家是 ' + win.model_label + '，就按 docs/03_克隆.md 的写法用它配，参考段和参数照样记下来。'));
+  if (model !== 'qwen' && model !== 'drama3'){
+    box.append(el('p', 'sub', 'For ' + win.model_label + ', follow docs/03_voice-cloning.md and record the winning reference and settings.'));
+  } else {
+    box.append(el('p', '', 'Use the winning reference and settings with --save-voice. Reuse the bundle later with --voice.'));
+    box.append(cmdBox('python ' + q(T + '/voice.py') + ' script.txt vo --lang en' +
+      (model === 'drama3' ? ' --engine drama3' : '') + ' --ref ref/selected/ref.wav --save-voice voices/narrator'));
   }
 }
 
@@ -521,10 +527,10 @@ async function reshuffle(){
     const r = await fetch('/api/reshuffle', {method:'PUT', headers:{'X-Audition':'1', 'Content-Type':'application/json'}, body:'{}'});
     if (!r.ok) throw new Error(r.status);
     location.reload();
-  } catch (e){ showErr('没能重新打乱：' + e.message); }
+  } catch (e){ showErr('Could not reshuffle. ' + e.message); }
 }
 
-// ---------- 键盘：1 到 9 放对应的版本，0 放原声，空格暂停或接着放 ----------
+// ---------- Keyboard playback shortcuts ----------
 addEventListener('keydown', e => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const tag = e.target.tagName;
@@ -540,27 +546,25 @@ addEventListener('keydown', e => {
 });
 addEventListener('resize', () => Object.values(P).forEach(p => { sizeCanvas(p); draw(p); }));
 
-// ---------- 开始 ----------
+// ---------- Initialize ----------
 (async () => {
   try { S = await (await fetch('/api/round')).json(); }
-  catch (e){ showErr('连不上盲听服务，先在终端里启动 server.py'); return; }
-  document.title = '盲听打分 · ' + S.round;
-  $('#roundName').textContent = S.round + ' · ' + S.n + ' 个版本';
+  catch (e){ showErr('Start server.py in the terminal to open the audition.'); return; }
+  document.title = 'Blind audition · ' + S.round;
+  $('#roundName').textContent = S.round + ' · ' + S.n + (S.n === 1 ? ' take' : ' takes');
   loadDraft();
-  $('#introText').textContent = '下面 ' + S.n + ' 个版本念的是同一段话。名字藏起来了，顺序也打乱了：知道是谁，耳朵就会偏心。' +
-    '每个都从头听到尾，再打两项分；挑定一个，点「就选这个」，才揭晓谁是谁。';
+  $('#introText').textContent = 'Listen to the takes in any order. Rate resemblance and naturalness, then pick one to reveal the names.';
   const keys = $('#keys');
   const k = t => el('kbd', '', t);
-  keys.append('按 ', k('1'), ' 到 ', k(String(Math.min(9, S.n))), ' 播放对应的版本，', k('空格'), ' 暂停或接着放，点波形可以跳到那里');
-  if (S.real) keys.append('；', k('0'), ' 听你的原声');
-  keys.append('。');
-  $('#levelNote').textContent = S.level.target == null ? '这一轮没有拉平响度。'
-    : '音量已经按响度拉平（' + S.level.target + ' ' + S.level.method + '）' + (S.level.trim ? '，开口前的静音也统一了' : '') + '，响的不占便宜。';
-  $('#text').textContent = S.text || '（这一轮的文件夹里没有 text.txt）';
+  keys.append(k(S.n === 1 ? '1' : '1–' + Math.min(9, S.n)), ' play a take · ', k('Space'), ' pause or resume · Click the waveform to seek');
+  if (S.real) keys.append(' · ', k('0'), ' play the real recording');
+  $('#levelNote').textContent = S.level.target == null ? 'This round uses the original playback levels.'
+    : 'Playback is matched at ' + S.level.target + ' ' + S.level.method + (S.level.trim ? ', with consistent leading silence.' : '.');
+  $('#text').textContent = S.text || 'No audition script in this round.';
   if (S.real){
     const box = $('#realRow'); box.hidden = false;
-    box.append(el('div', 'sub', '你的原声：一段真录音，内容和试听稿不同。先听听，找找感觉。'));
-    const ui = playerUI(box, 'real', '原声', '0');
+    box.append(el('div', 'sub', 'Play a real recording for comparison.'));
+    const ui = playerUI(box, 'real', 'Real recording', '0');
     ui.root = box;
     loadPlayer('real', '/api/audio/real', ui);
   }

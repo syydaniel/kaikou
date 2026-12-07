@@ -1,13 +1,13 @@
 {
-  "title": "Kaikou · reference recordings",
+  "title": "English-TTS · reference recordings",
   "lang": "en",
   "ui": "en",
-  "intro": "Record 5 seconds of silence first, then three speaking styles (3 takes each), three check lines and one free talk. About 8 minutes.\nPress Space to start, pause one second at the end, press Space to stop. If you stumble, redo the whole take.",
+  "intro": "Record five seconds of room tone, then five speaking styles, six short comparison lines, and a minute of free talk. Allow about 15 minutes.\nPress Space to start. Wait for the prompt, then read. Leave a second at the end before pressing Space again. If you stumble on a scripted take, start it again.",
   "default_place": "room",
   "places": {
     "room": {
       "label": "Your recording room",
-      "note": "Small, soft room, doors and windows closed, AC and fans off. Phone or laptop about 20 cm from your mouth, slightly to one side."
+      "note": "Pick a quiet room with soft furnishings. Turn off AC and fans. Keep the mic about 8 inches (20 cm) from your mouth and slightly to one side."
     }
   },
   "items": [
@@ -24,7 +24,7 @@
       "title": "Explaining",
       "takes": 3,
       "hint": "Calm and clear, like explaining something to a friend",
-      "text": "Bread goes stale faster in the fridge than on the counter. The cold makes the starch inside harden and push the water out. So keep it in a bag at room temperature, and freeze whatever you won't eat within two days."
+      "text": "Bread goes stale faster in the fridge than on the counter.\nThe cold makes the starch inside harden and push the water out.\nSo keep it in a bag at room temperature, and freeze whatever you won't eat within two days."
     },
     {
       "key": "S2",
@@ -32,7 +32,7 @@
       "title": "Chatting",
       "takes": 3,
       "hint": "Relaxed, like talking to a friend",
-      "text": "So I finally tried that new noodle place down the street. Honestly, the line was ridiculous, like forty minutes. But the broth was really good, so yeah, I'd probably go again. Just not on a Saturday."
+      "text": "So I finally tried that new noodle place down the street.\nHonestly, the line was ridiculous, like forty minutes.\nBut the broth was really good, so yeah, I'd probably go again.\nJust not on a Saturday."
     },
     {
       "key": "S3",
@@ -40,26 +40,45 @@
       "title": "Names and numbers",
       "takes": 3,
       "hint": "Say the names the way you normally do",
-      "text": "I edit in Final Cut on a MacBook Pro and export at 4K. A ten minute video takes about twenty minutes to render, and the project folder ends up around thirty gigabytes."
+      "text": "I edit in Final Cut on a MacBook Pro and export at four K.\nA ten-minute video takes about twenty minutes to render, and the project folder ends up around thirty gigabytes."
+    },
+    {
+      "key": "S4",
+      "type": "read",
+      "title": "Storytelling",
+      "takes": 3,
+      "hint": "Tell it as a short story. Let the last sentence land.",
+      "text": "I left home early so I could catch the first train.\nHalfway to the station, I realized I'd forgotten my wallet.\nI ran back for it, opened the front door, and there it was, in the pocket of the jacket I was wearing."
+    },
+    {
+      "key": "S5",
+      "type": "read",
+      "title": "Energetic opening",
+      "takes": 3,
+      "hint": "Sound interested and alert, at the volume you'd use for the rest of the video.",
+      "text": "Listen to these two clips.\nSame mic, same room, same person.\nOne sounds like I'm right beside you.\nIn the other, I sound like I'm down the hall.\nIn the next minute, I'll show you the one thing I moved."
     },
     {
       "key": "V",
       "type": "read",
-      "title": "Check lines (not used as reference)",
+      "title": "Held-out comparison lines",
       "min_sec": 3,
-      "hint": "Natural, a different mood for each line",
+      "hint": "Read each line naturally. Save these for comparing the voice after generation.",
       "lines": [
         "I left my umbrella at home, and of course it started to rain.",
         "Wait, how many cookies are left in the jar?",
-        "We should leave by seven if we want a good seat."
+        "We should leave by seven if we want a good seat.",
+        "The second sample was clearer once I turned the music down.",
+        "Give me a minute to check which file I sent you.",
+        "By the time we got there, the shop had already closed."
       ]
     },
     {
       "key": "F",
       "type": "free",
       "title": "Free talk",
-      "min_sec": 25,
-      "hint": "No script. Talk for about 30 seconds and keep going if you stumble",
+      "min_sec": 55,
+      "hint": "Talk for about a minute. Use your own words and keep going if you stumble.",
       "prompts": [
         "Tell me about something you did last weekend, from start to finish."
       ]

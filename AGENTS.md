@@ -1,11 +1,9 @@
-# 开口（kaikou）
+# English-TTS
 
-这个仓库是一个给 AI 编程助手用的 skill：用开源模型克隆声音，从录音到成片，让克隆的声音听起来像真人在说话。
+English-TTS is a skill for AI coding assistants that uses open-source voice models to produce natural-sounding narration.
 
-- 入口说明在 `SKILL.md`，先读它，再按需要读 `docs/` 里对应的一步。
-- `tools/`、`docs/` 都在 SKILL.md 旁边；命令里的相对路径都相对这个目录。
-- 用户让你"装上这个 skill"时：
-  - Claude Code：把整个目录放到 `~/.claude/skills/kaikou/`（或项目里的 `.claude/skills/kaikou/`）。
-  - 其他支持 skill 的助手：放到它约定的 skills 目录里，名字叫 `kaikou`。我们只在 Claude Code 上实测过。
-  - 然后跑 `pip install -r tools/requirements.txt` 和 `python tools/doctor.py` 看环境。
-- 克隆别人的声音之前，先确认用户取得了本人同意。
+- Start with `SKILL.md` and read the relevant step under `docs/`.
+- Resolve `tools/` and `docs/` paths relative to the directory containing `SKILL.md`.
+- To install for Claude Code, put the skill under `~/.claude/skills/english-tts/` or the project's `.claude/skills/english-tts/`. For another assistant, use its skill directory with the same name. The original installation was tested with Claude Code.
+- After installing, run `pip install -r tools/requirements.txt` and `python tools/doctor.py` from the skill directory.
+- Before cloning someone else's voice, confirm that the user has their consent.

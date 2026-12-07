@@ -1,40 +1,24 @@
-"""逐句生成旁白：千问 Qwen3-TTS Base 克隆 ref.wav 的声音，每句生成 N 遍，用 Whisper 回听打分，留最好的一遍。
-（从《卡字》的同名工具改来：念对的比例改成逐字和拼音取高的那个，同音字不再冤枉念对的那一遍。）
+"""Generate and select local Qwen3-TTS or Fish Audio Drama 3 voice takes.
 
-用法：python voice.py <稿子.txt> <输出目录> [--takes 4] [--only 1,2,5] [--lang en]
-- --lang en：念英文稿。语音识别、语速打分都按英文来。参考录音最好也是你自己说的英文（tools/ref_prep.py 切），
-  中文参考也能念，但像你的程度低一截，偶尔整句声音变样。
-- --like 录音或文件夹：你本人用这门语言说话的录音（ref_prep.py 的 like/）。每遍量和它们的声纹相似度，挑最像你的。
-- --voiceprint 录音或文件夹：用这些录音的平均声纹代替参考段自己的声纹，参考段只管念法和节奏。
-- --rate 4.2：英文目标语速（每秒音节数，不算停顿），挑遍时偏好接近的。模型的语速跟着参考段走，差得远就换参考段。
-- --ref-tempo 1.1：参考段先加快 1.1 倍（变速不变调）再拿去克隆，模型跟着念快一点，比生成完再整体变速自然。
-- --save-voice 声音包：试听定下来以后，把这次的参考段（已加快）、逐字稿、声纹、对照声纹和参数存成一个文件夹。
-- --voice 声音包：直接用定好的声音包，不再重新算声纹、不再试参考段；包里的参数（语言、语速、遍数等）当默认值，命令行写了的优先。
-- --voiceprint-only：只借音色。不给参考段的逐字稿，模型只用声纹（要配 --voiceprint 或声音包），节奏和语调是模型自己的。
-  念英文时中文腔最少，同时还是你的音色（卡字英文版定的就是这个）。给了逐字稿时，模型连参考段的念法、口音一起学。
-- --temperature 0.9：采样温度，不写就用模型默认（0.9）。
-- --chunk-words 60：同一段里相邻几句拼起来一口气念（每次最多这么多词），念完按 Whisper 逐词时间在句间最安静处切回一句一个文件。
-  整段念的语调是连着的，比一句一句念自然；句间停顿交给 pace.py / timeline.py 按稿子定。
-- --fit-rate：挑好的那遍整体变速到 --rate（变速不变调，最多 ±12%），句内超过 0.45 秒的停顿缩短。一口气念会比逐句念快一成左右。
-- 稿子格式：一句一行；[段落名] 开新段；{念法=>字幕}；行尾 "| 0.4" 是句后停顿秒数。
-- 可以断点续跑：念法和声音（参考段、声纹）都没变的句子直接跳过。所有遍都留在 takes/，方便换耳朵挑。
+Usage: python tools/voice.py script.txt vo --ref ref/selected/ref.wav [--lang en]
+See docs/03_voice-cloning.md for voice bundles, rate controls, and grouped generation.
 """
-import argparse, datetime, difflib, hashlib, json, math, re, shutil, subprocess, tempfile, time
+import argparse, datetime, difflib, hashlib, io, json, math, re, shutil, subprocess, tempfile, time
 from pathlib import Path
-import librosa, mlx_whisper, numpy as np, soundfile as sf
-import mlx.core as mx
-from mlx_audio.tts.generate import generate_audio
-from mlx_audio.tts.utils import load_model
+from drama import DRAMA_MODEL, DRAMA_PORT, DramaError, DramaStudio, is_section, performance_prompt, render_text, without_cues
 
-ap = argparse.ArgumentParser()
+ap = argparse.ArgumentParser(description=__doc__)
 ap.add_argument("script"); ap.add_argument("out")
 ap.add_argument("--ref", default=str(Path(__file__).with_name("ref.wav")))
 ap.add_argument("--takes", type=int, default=4)
 ap.add_argument("--only", default="")
-ap.add_argument("--model", default="mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16")
+ap.add_argument("--engine", choices=["qwen", "drama3"], default="qwen")
+ap.add_argument("--model", help="Qwen model checkpoint")
+ap.add_argument("--drama-port", type=int, default=DRAMA_PORT, help="Drama Studio loopback API port")
+ap.add_argument("--expressiveness", type=float, help="Drama 3 sampling expressiveness, 0–1 (default 0.5)")
 ap.add_argument("--asr", default="mlx-community/whisper-large-v3-turbo")
 ap.add_argument("--hint", default="")
-ap.add_argument("--lang", default="zh", choices=["zh", "en"])
+ap.add_argument("--lang", default="en", choices=["en", "zh"])
 ap.add_argument("--like", nargs="*", default=[])
 ap.add_argument("--voiceprint", nargs="*", default=[])
 ap.add_argument("--rate", type=float, default=0)
@@ -48,10 +32,25 @@ pre, _ = ap.parse_known_args()
 if pre.voice:   # 声音包：ref.wav（已经加快过）、ref.txt、voiceprint.npy、like.npy、voice.json（只借音色的包没有 ref）
     V = Path(pre.voice); cfg = json.loads((V/"voice.json").read_text("utf-8")) if (V/"voice.json").exists() else {}
     ap.set_defaults(**({"ref": str(V/"ref.wav")} if (V/"ref.wav").exists() else {}),
-                    **{k: cfg[k] for k in ("lang", "rate", "takes", "voiceprint_only", "temperature", "chunk_words", "fit_rate") if k in cfg},
+                    **{k: cfg[k] for k in ("engine", "expressiveness", "lang", "rate", "takes", "voiceprint_only", "temperature", "chunk_words", "fit_rate") if k in cfg},
                     **({"voiceprint": [str(V/"voiceprint.npy")]} if (V/"voiceprint.npy").exists() else {}),
                     **({"like": [str(V/"like.npy")]} if (V/"like.npy").exists() else {}))
 a = ap.parse_args()
+DRAMA = a.engine == "drama3"
+if DRAMA:
+    if a.model or a.like or a.voiceprint or a.voiceprint_only or a.temperature is not None:
+        ap.error("Drama 3 uses its own model and expressiveness setting. Use --ref and compare held-out recordings by ear.")
+    if not 1 <= a.drama_port <= 65535:
+        ap.error("--drama-port must be between 1 and 65535.")
+    a.expressiveness = 0.5 if a.expressiveness is None else a.expressiveness
+    if not 0 <= a.expressiveness <= 1:
+        ap.error("--expressiveness must be between 0 and 1.")
+elif a.expressiveness is not None:
+    ap.error("--expressiveness requires --engine drama3.")
+a.model = DRAMA_MODEL if DRAMA else a.model or "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16"
+
+import librosa, numpy as np, soundfile as sf
+
 EN = a.lang == "en"
 # mlx-audio 只认 "chinese" / "english" 这类全名；传 "zh" 会不报错地退回自动识别（实测 mlx-audio 0.6.5）
 LANG_NAME = {"zh": "chinese", "en": "english"}.get(a.lang, a.lang)
@@ -72,36 +71,52 @@ LIKE, VPS = wavs(a.like), wavs(a.voiceprint)
 # 这句是用哪个声音念的（按文件内容算，项目挪了地方也认得）：换了参考段或声纹，缓存里的旧句子不能直接拿来用
 digest = lambda p: hashlib.sha1(Path(p).read_bytes()).hexdigest()[:12]
 if a.voiceprint_only:
-    if not VPS: raise SystemExit("--voiceprint-only 要配 --voiceprint（录音或 .npy）或带 voiceprint.npy 的声音包")
+    if not VPS: raise SystemExit("--voiceprint-only requires --voiceprint or a voice bundle with voiceprint.npy.")
     VOICE = {"mode": "voiceprint_only", "voiceprint": sorted(digest(p) for p in VPS)}
 else:
     VOICE = {"ref": digest(REF) + hashlib.sha1(REF_TEXT.encode("utf-8")).hexdigest()[:12], "voiceprint": sorted(digest(p) for p in VPS)}
 # 用声音包时沿用包里记的声音标记：存包那次用录音算的声纹和包里的 .npy 是同一个声音，缓存要认得
-if pre.voice and cfg.get("voice_key") and REF == V/"ref.wav" and VPS == ([V/"voiceprint.npy"] if (V/"voiceprint.npy").exists() else []):
+if not DRAMA and pre.voice and cfg.get("engine", "qwen") == "qwen" and cfg.get("voice_key") and REF == V/"ref.wav" and VPS == ([V/"voiceprint.npy"] if (V/"voiceprint.npy").exists() else []):
     VOICE = cfg["voice_key"]
+if DRAMA:
+    try:
+        drama = DramaStudio(a.drama_port)
+        VOICE.update(engine="drama3", model=a.model, snapshot=drama.snapshot(), expressiveness=a.expressiveness)
+    except DramaError as exc:
+        raise SystemExit(str(exc)) from exc
 # 温度、整段念、变速也会改出来的声音，记进声音标记（都用默认时标记和以前一样，旧缓存照样认）
 VOICE.update({k: v for k, v in (("temperature", a.temperature), ("chunk_words", a.chunk_words),
                                  ("fit_rate", a.rate if a.fit_rate else 0)) if v})
 if EN and REF_TEXT and re.search(r"[一-鿿]", REF_TEXT):
-    print("注意：参考录音是中文的。用中文参考念英文，像你的程度低一截，偶尔整句声音变样；"
-          "最好录一段英文参考，见 docs/02_配音.md 的「英文片」。", flush=True)
+    print("This reference contains Chinese. Match the reference language to the English narration. "
+          "See docs/02_reference-recordings.md.", flush=True)
 
 
 def parse(path):
     items, section = [], None
-    for raw in Path(path).read_text("utf-8").splitlines():
+    section_header = is_section if DRAMA else lambda line: line.startswith("[")
+    for line_number, raw in enumerate(Path(path).read_text("utf-8").splitlines(), 1):
         l = raw.strip()
         if not l or l.startswith("#") or l.startswith("@"): continue
         # 带【】的是等数据的占位句，不配音（timeline 里按字数估时长）
         if "【" in l and not l.startswith("["): items.append(None); continue
-        if l.startswith("["): section = l[1:-1]; continue
+        if section_header(l):
+            section = l[1:-1]
+            continue
         pause = 0.4
         if "|" in l: l, p = l.rsplit("|", 1); pause = float(p); l = l.strip()
+        prompt = performance_prompt(l) if DRAMA else None
+        if DRAMA:
+            l = without_cues(l)
         # *词* 只标字幕里的关键词，念法里去掉
         say = re.sub(r"\{([^}]*)=>[^}]*\}", r"\1", l).replace("*", "")
         show = re.sub(r"\{[^}]*=>([^}]*)\}", r"\1", l).replace("*", "")
         pieces = [[x or z, y or z] for x, y, z in re.findall(r"\{([^}]*)=>([^}]*)\}|([^{}]+)", l)]
         items.append({"i": len(items)+1, "section": section, "say": say, "show": show, "pause": pause, "pieces": pieces})
+        if DRAMA:
+            if not say.strip():
+                raise SystemExit(f"Line {line_number} needs spoken words alongside its performance cues.")
+            items[-1]["prompt"] = prompt
     return [x for x in items if x is not None]
 
 
@@ -140,6 +155,8 @@ def match(want, heard):
 
 
 def asr(p):
+    import mlx_whisper
+
     return mlx_whisper.transcribe(str(p), path_or_hf_repo=a.asr, language=a.lang, initial_prompt=a.hint,
                                   condition_on_previous_text=False)["text"].strip()
 
@@ -224,6 +241,8 @@ TARGET = VP = None
 
 def setup(model):
     """--like：对照录音的平均声纹（千问自己的声纹编码器）；--voiceprint：换掉参考段的声纹。给的是 .npy 就直接读，不再算"""
+    import mlx.core as mx
+
     global EXTRACT, TARGET, VP
     EXTRACT = model.extract_speaker_embedding
     raw = lambda ps: np.stack([np.array(EXTRACT(mx.array(load24(p))), dtype=np.float32).reshape(-1) for p in ps])
@@ -238,6 +257,8 @@ def setup(model):
 
 
 def likeness(y, sr):
+    import mlx.core as mx
+
     y = librosa.resample(y, orig_sr=sr, target_sr=24000) if sr != 24000 else y
     e = np.array(EXTRACT(mx.array(y.astype(np.float32))), dtype=np.float32).reshape(-1)
     return round(float(e @ TARGET/np.linalg.norm(e)), 4)
@@ -249,7 +270,7 @@ only = {int(x) for x in a.only.split(",") if x}
 CACHE = OUT/"cache"; CACHE.mkdir(exist_ok=True)
 key = lambda s: hashlib.sha1(s.encode("utf-8")).hexdigest()[:12]
 for m in LINES.glob("L*.json"):
-    d = json.loads(m.read_text("utf-8")); w = m.with_suffix(".wav"); c = CACHE/key(d["say"])
+    d = json.loads(m.read_text("utf-8")); w = m.with_suffix(".wav"); c = CACHE/key(render_text(d))
     if w.exists() and not c.with_suffix(".wav").exists():
         shutil.copy(w, c.with_suffix(".wav")); c.with_suffix(".json").write_text(json.dumps(d, ensure_ascii=False), "utf-8")
 model = None; t0 = time.time()
@@ -258,30 +279,61 @@ SR = 24000
 
 def cached_of(it):
     """以前没记声音的缓存照旧能用；记了声音的，要同一个声音才能用"""
-    c = CACHE/key(it["say"]); j = c.with_suffix(".json")
+    c = CACHE/key(render_text(it)); j = c.with_suffix(".json")
     d = json.loads(j.read_text("utf-8")) if j.exists() else None
-    return d if d and c.with_suffix(".wav").exists() and d.get("voice", VOICE) == VOICE else None
+    if not d or not c.with_suffix(".wav").exists():
+        return None
+    # Older English selections recorded a syllable rate. Mandarin used character rate.
+    lang = d.get("lang", "en" if "syl_rate" in d else "zh")
+    return d if lang == a.lang and d.get("voice", None if DRAMA else VOICE) == VOICE else None
 
 
 def from_cache(it, d):
-    shutil.copy((CACHE/key(it["say"])).with_suffix(".wav"), LINES/f"L{it['i']:03d}.wav")
+    shutil.copy((CACHE/key(render_text(it))).with_suffix(".wav"), LINES/f"L{it['i']:03d}.wav")
     (LINES/f"L{it['i']:03d}.json").write_text(json.dumps({**d, **it}, ensure_ascii=False), "utf-8")
 
 
 def put(it, y, sr, info):
-    dest = LINES/f"L{it['i']:03d}.wav"; meta = dest.with_suffix(".json"); c = CACHE/key(it["say"])
+    dest = LINES/f"L{it['i']:03d}.wav"; meta = dest.with_suffix(".json"); c = CACHE/key(render_text(it))
     sf.write(dest, y, sr, subtype="PCM_16")
-    meta.write_text(json.dumps({**it, **info, "voice": VOICE}, ensure_ascii=False), "utf-8")
+    meta.write_text(json.dumps({**it, **info, "voice": VOICE, "lang": a.lang}, ensure_ascii=False), "utf-8")
     shutil.copy(dest, c.with_suffix(".wav")); shutil.copy(meta, c.with_suffix(".json"))
+
+
+def load_qwen():
+    from mlx_audio.tts.utils import load_model
+
+    model = load_model(a.model)
+    setup(model)
+    return model
 
 
 def synth(text, budget, prefix):
     """生成一遍，返回 wav 路径"""
     global model
-    if model is None: model = load_model(a.model); setup(model)
+    if DRAMA:
+        try:
+            data = drama.speak(text, REF, REF_TEXT, a.lang, a.expressiveness)
+            y, sr = sf.read(io.BytesIO(data), dtype="float32", always_2d=True)
+        except (DramaError, sf.LibsndfileError) as exc:
+            raise SystemExit(f"{Path(prefix).name}: {exc}") from exc
+        y = y.mean(axis=1)
+        if len(y) < sr // 10 or not np.isfinite(y).all() or np.max(np.abs(y)) < 0.002:
+            raise SystemExit(f"{Path(prefix).name}: Drama Studio returned unusable audio.")
+        if sr != SR:
+            y = librosa.resample(y, orig_sr=sr, target_sr=SR)
+        path = Path(prefix + ".wav")
+        sf.write(path, y, SR, subtype="PCM_16")
+        return path
+
+    from mlx_audio.tts.generate import generate_audio
+
+    if model is None: model = load_qwen()
     for old in WORK.glob(Path(prefix).name + "*.wav"): old.unlink()
     samp = {"temperature": a.temperature} if a.temperature else {}
     if a.voiceprint_only:
+        import mlx.core as mx
+
         # 直接调 model.generate：generate_audio 见到没有逐字稿会自动转写参考段，又变回连念法一起学。
         # 参考音频只用来取声纹，而声纹已经换成 VP，所以给一段静音就行
         res = model.generate(text=text, ref_audio=mx.zeros(SR), ref_text=None, lang_code=LANG_NAME, max_tokens=budget, **samp)
@@ -334,6 +386,8 @@ def fit(y, sr, say):
 
 
 def heard_words(p):
+    import mlx_whisper
+
     r = mlx_whisper.transcribe(str(p), path_or_hf_repo=a.asr, language=a.lang, initial_prompt=a.hint,
                                word_timestamps=True, condition_on_previous_text=False)
     ws = [{"w": x["word"].strip(), "s": float(x["start"]), "e": float(x["end"])} for s in r["segments"] for x in s.get("words", [])]
@@ -375,8 +429,9 @@ def run_chunk(g):
     for k, s in enumerate(says): toks += s.split(); owner += [k]*len(s.split())
     punct = [bool(re.search(r"[,.;:?!]['\")]*$", t)) for t in toks]
     budget = int(len(toks)/2.6*12*1.8) + 40; tag = f"C{g[0]['i']:03d}-{g[-1]['i']:03d}"; cands = []
+    prompt = " ".join(render_text(it) for it in g) if DRAMA else text
     for t in range(a.takes):
-        p = synth(text, budget, str(WORK/f"{tag}_t{t}"))
+        p = synth(prompt, budget, str(WORK/f"{tag}_t{t}"))
         y, sr = sf.read(p, dtype="float32", always_2d=True); y = trim(y[:, 0], sr)
         sf.write(TAKES/f"{tag}_t{t}.wav", y, sr, subtype="PCM_16")
         heard, ws = heard_words(TAKES/f"{tag}_t{t}.wav")
@@ -420,10 +475,10 @@ def run_chunk(g):
                 "syl_rate": round(syllables(it["say"])/speech_secs(piece, sr), 2), "chunk_rate": best["chunk_rate"], "stretch": f,
                 "st_std": pitch_spread(piece, sr), **({"like": best["like"]} if "like" in best else {})}
         put(it, piece, sr, info)
-        if info["ratio"] < .98: print(f"  注意：第 {it['i']} 句听着像「{heard}」，稿子是「{it['say']}」，听一下", flush=True)
-    print(tag, g[0]["section"], f"{len(g)} 句", "ratio", best["ratio"], "stumbles", best["stumbles"], "rate", best["chunk_rate"], "x", f,
+        if info["ratio"] < .98: print(f"  Review line {it['i']}. Heard: {heard!r}. Expected: {it['say']!r}.", flush=True)
+    print(tag, g[0]["section"], f"{len(g)} lines", "ratio", best["ratio"], "stumbles", best["stumbles"], "rate", best["chunk_rate"], "x", f,
           "|", best["heard"][:60], f"[{round(time.time()-t0)}s]", flush=True)
-    if best["ratio"] < .95: print(f"  注意：{tag} 这组 {a.takes} 遍都没念对（最好 {best['ratio']}），听一下或加 --takes 再跑", flush=True)
+    if best["ratio"] < .95: print(f"  Review {tag}: strongest transcript match was {best['ratio']} across {a.takes} takes.", flush=True)
 
 
 if a.chunk_words:
@@ -442,7 +497,7 @@ for it in ([] if a.chunk_words else items):
     secs = len(it["say"].split())/2.6 if EN else len(it["say"])/4.0
     best, budget = None, int(secs*12*1.8)+40
     for t in range(a.takes):
-        p = synth(speak_text(it["say"]), budget, str(WORK/f"L{it['i']:03d}_t{t}"))
+        p = synth(speak_text(render_text(it)), budget, str(WORK/f"L{it['i']:03d}_t{t}"))
         y, sr = sf.read(p, dtype="float32", always_2d=True); y = trim(y[:, 0], sr)
         sf.write(TAKES/f"L{it['i']:03d}_t{t}.wav", y, sr, subtype="PCM_16")
         heard = asr(p)
@@ -471,21 +526,22 @@ for it in ([] if a.chunk_words else items):
         info.update(dur=round(len(y)/best["sr"], 3), syl_rate=round(syllables(it["say"])/speech_secs(y, best["sr"]), 2))
     put(it, y, best["sr"], info)
     if best.get("end_db", -99) > -30 or best.get("decay_ms", 999) < 25:
-        print(f"  注意：第 {it['i']} 句 {a.takes} 遍的收尾都不干净（结尾 {best['end_db']} dB，落下 {best['decay_ms']} 毫秒），加 --takes 重配这一句", flush=True)
+        print(f"  Check the ending of line {it['i']} ({best['end_db']} dB, {best['decay_ms']} ms decay).", flush=True)
     print(it["i"], it["section"], info["dur"], "s", info.get("syl_rate", best["cps"]), "syl/s" if EN else "cps",
           "ratio", best["ratio"], *(["like", best["like"]] if LIKE else []), "|", best["heard"][:60],
           f"[{round(time.time()-t0)}s]", flush=True)
 if a.save_voice:   # 定下来的声音存成包，以后 --voice 直接用
-    if model is None and (VPS or LIKE): model = load_model(a.model); setup(model)
+    if model is None and (VPS or LIKE): model = load_qwen()
     V = Path(a.save_voice); V.mkdir(parents=True, exist_ok=True)
     if not a.voiceprint_only:   # 只借音色的包用不到参考段
         shutil.copy(REF, V/"ref.wav"); (V/"ref.txt").write_text(REF_TEXT + "\n", "utf-8")
     if VP is not None: np.save(V/"voiceprint.npy", VP.reshape(1, -1).astype(np.float32))
     if TARGET is not None: np.save(V/"like.npy", TARGET.astype(np.float32))
-    (V/"voice.json").write_text(json.dumps({"lang": a.lang, "rate": a.rate, "takes": a.takes, "voiceprint_only": a.voiceprint_only,
+    (V/"voice.json").write_text(json.dumps({"engine": a.engine, "lang": a.lang, "rate": a.rate, "takes": a.takes, "voiceprint_only": a.voiceprint_only,
+        **({"expressiveness": a.expressiveness} if DRAMA else {}),
         "temperature": a.temperature, "chunk_words": a.chunk_words, "fit_rate": a.fit_rate,
         **({} if a.voiceprint_only else {"ref_from": a.ref, "ref_tempo_applied": a.ref_tempo}),
         "voiceprint_from": [str(p) for p in VPS], "like_from": [str(p) for p in LIKE], "model": a.model, "voice_key": VOICE,
         "saved": datetime.date.today().isoformat()}, ensure_ascii=False, indent=1), "utf-8")
-    print("声音包已存：", V, "（以后 --voice", V, "直接用）", flush=True)
+    print("Voice bundle saved to", V, flush=True)
 print("VOICE LINES DONE", flush=True)

@@ -1,20 +1,5 @@
 #!/usr/bin/env python3
-"""开口的盲听页：同一段试听稿的几个克隆版本，打乱顺序、藏起名字，只凭耳朵打分、挑一个。
-只监听 127.0.0.1，音频和打分只在这台电脑上。
-
-用法：
-  python server.py <这一轮的文件夹> [--port 8766] [--lufs -23] [--real 真录音.wav] [--no-level] [--no-trim]
-
-这一轮的文件夹里：
-  *.wav       候选，一个文件一个版本。名字按「参考__模型__变体」写（比如 B3__qwen__base.wav），
-              揭晓时会拆开显示；别的名字也行，整个文件名就是它的名字。. 和 _ 开头的文件不算候选
-  text.txt    试听稿（可省略；也认旧的 test_text.txt）
-  _real.wav   你自己的一段真录音（可省略），页面上可以先听一下找感觉。不要用参考段本身
-写出：
-  seed.json        打乱顺序用的种子。种子不变，刷新页面顺序就不变
-  picks.json       打分和选中的版本；再存一次时，旧的那份改名成 picks.prev.json
-文件夹里的音频不会被改动：响度拉平和头尾静音统一，都是发给页面之前在内存里做的。
-"""
+"""Serve a local blind audition with matched playback levels and randomized takes."""
 import argparse
 import hashlib
 import io
@@ -38,7 +23,7 @@ except ImportError:
 
 HERE = Path(os.path.abspath(__file__)).parent   # 不解开软链接：skill 链进项目里时，页面上显示的还是链接的路径
 TOOLS = HERE.parent
-MODELS = {"qwen": "千问", "voxcpm": "VoxCPM", "longcat": "LongCat"}
+MODELS = {"qwen": "Qwen", "drama3": "Fish Audio Drama 3", "voxcpm": "VoxCPM", "longcat": "LongCat"}
 METHOD = "LUFS" if pyln else "dBFS"
 CEIL_DB = -1.0              # 拉平以后峰值不超过这个（再高才软压）
 LEAD, TAIL = 0.15, 0.30     # 头尾静音统一留这么长（秒）
@@ -126,7 +111,7 @@ def level_target(stats, want, give=GIVE_DB):
 def prepare(path, do_trim=True):
     y, sr = read_mono(path)
     if len(y) < sr * 0.3:
-        raise ValueError(f"{path.name} 太短（不到 0.3 秒）")
+        raise ValueError(f"{path.name}  is shorter than 0.3 seconds.")
     if do_trim:
         y = trim(y, sr)
     return {"y": y, "sr": sr, "loud": loudness(y, sr), "peak": peak_db(y), "dur": len(y) / sr}
@@ -186,7 +171,7 @@ class Round:
         self.text_file = txt.name if txt else None
         files = sorted(p for p in d.glob("*.wav") if not p.name.startswith((".", "_")))
         if not files:
-            sys.exit(f"{d} 里没有候选的 wav")
+            sys.exit(f"No candidate WAV files in {d}.")
         self.items = {p.stem: prepare(p, do_trim) for p in files}
         real = Path(real) if real else d / "_real.wav"
         self.real = prepare(real, do_trim) if real.exists() else None
@@ -214,7 +199,7 @@ class Round:
         self.key = hashlib.sha1(f"{seed}|{'|'.join(sorted(self.items))}".encode()).hexdigest()[:12]
         if save:
             (self.dir / "seed.json").write_text(json.dumps(
-                {"seed": seed, "note": "盲听页打乱顺序用的种子。删掉它，下次打开就重新打乱"}, ensure_ascii=False), "utf-8")
+                {"seed": seed, "note": "Shuffle seed for this round."}, ensure_ascii=False), "utf-8")
 
     def reshuffle(self):
         """换一个种子，而且保证顺序真的变了（只有两三个版本时，新种子常常排出一样的顺序）"""
@@ -240,7 +225,7 @@ class Round:
         n = len(self.order)
         chosen = body.get("chosen")
         if not isinstance(chosen, int) or isinstance(chosen, bool) or not 1 <= chosen <= n:
-            raise ValueError("chosen 不对")
+            raise ValueError("Invalid take selection.")
         cards = body.get("cards") if isinstance(body.get("cards"), dict) else {}
         rows = []
         for i, cid in enumerate(self.order, 1):
@@ -372,27 +357,27 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     global R, PORT
-    ap = argparse.ArgumentParser(description="开口盲听页")
-    ap.add_argument("round_dir", help="这一轮的文件夹：候选 wav 加上 text.txt")
+    ap = argparse.ArgumentParser(description="English-TTS blind audition")
+    ap.add_argument("round_dir", help="Round directory containing candidate WAVs and optional text.txt")
     ap.add_argument("--port", type=int, default=8766)
-    ap.add_argument("--lufs", type=float, default=-23.0, help="响度拉平的目标（默认 -23 LUFS）")
-    ap.add_argument("--real", default="", help="你自己的一段真录音，默认用文件夹里的 _real.wav")
-    ap.add_argument("--no-level", action="store_true", help="不拉平响度")
-    ap.add_argument("--no-trim", action="store_true", help="不动头尾静音")
+    ap.add_argument("--lufs", type=float, default=-23.0, help="Playback loudness target (default -23 LUFS)")
+    ap.add_argument("--real", default="", help="Real comparison recording (defaults to _real.wav in the round directory)")
+    ap.add_argument("--no-level", action="store_true", help="Use original playback levels")
+    ap.add_argument("--no-trim", action="store_true", help="Keep leading and trailing silence")
     a = ap.parse_args()
     d = Path(a.round_dir).expanduser().resolve()
     if not d.is_dir():
-        sys.exit(f"找不到文件夹：{d}")
+        sys.exit(f"Round directory not found: {d}")
     PORT = a.port
     R = Round(d, a.lufs, not a.no_level, not a.no_trim, a.real)
     # 终端里只报数量和调了多少，不列名字：开着终端的人也看不到谁是谁
-    print(f"这一轮：{d}（{len(R.order)} 个版本{'，有原声' if R.real else ''}）", flush=True)
+    print(f"Round: {d} ({len(R.order)} takes{', plus real recording' if R.real else ''})", flush=True)
     if not R.text:
-        print("提示：没有 text.txt，页面上不显示试听稿", file=sys.stderr, flush=True)
+        print("Add text.txt to show the audition script.", file=sys.stderr, flush=True)
     if R.target is not None:
         most = max(abs(c["gain"]) for c in R.items.values())
-        print(f"响度：统一到 {R.target} {METHOD}（最多调了 {most:.1f} dB）", flush=True)
-    print(f"打开 http://127.0.0.1:{PORT}", flush=True)
+        print(f"Playback matched at {R.target} {METHOD} (largest adjustment {most:.1f} dB)", flush=True)
+    print(f"Open http://127.0.0.1:{PORT}", flush=True)
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 
 

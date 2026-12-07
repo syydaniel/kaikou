@@ -12,7 +12,7 @@
 要知道的局限（实测过）：
 - 识别模型自带语言习惯，替换字本身常见不常见、通不通顺，会盖过读音的差别，所以列出来的大多是误报。
 - 反过来也可能漏：我们拿读错的录音做过对照，用"原字"打分时原字总是赢，读错也照样听不出来。
-所以不要把"没报出来"当成"没读错"。更稳的办法是写稿时就避开容易读错的多音字（替代表见 docs/02_配音.md），
+所以不要把"没报出来"当成"没读错"。更稳的办法是写稿时就避开容易读错的多音字，
 配完后人把 flagged.wav 听一遍，觉得不对的句子再重配。
 
 用法：
@@ -51,7 +51,6 @@ expect_over = json.loads(Path(a.expect).read_text("utf-8")) if a.expect else {}
 only = {int(x) for x in a.lines.split(",") if x.strip()}
 
 # 常见多音字和它们的常用读音（只比这些读音；字典里的生僻读音不比，否则误报太多）。
-# 这张表也是写稿时的"多音字替代表"的来源，见 docs/02_配音.md。
 POLY = {
     "长": "chang2 zhang3", "行": "xing2 hang2", "重": "zhong4 chong2", "还": "hai2 huan2", "得": "de2 dei3",
     "差": "cha4 cha1 chai1", "数": "shu4 shu3 shuo4", "只": "zhi3 zhi1", "量": "liang2 liang4", "调": "diao4 tiao2",

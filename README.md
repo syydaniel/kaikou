@@ -1,51 +1,35 @@
-# 开口 Kaikou
+# English-TTS
 
-**让克隆的声音，一开口就说人话。**
+English-TTS is a skill for AI coding assistants that produces English voiceovers with local voice cloning. It covers reference recording, blind auditions, take selection, script editing, and audio finishing.
 
-开源的声音克隆模型已经很强了，可同一个人、同一个模型，做出来的效果可以相差非常远。AI 味不光藏在字里，还藏在声音里：录音的环境、参考的讲法、挑哪一遍、稿子怎么写、后期怎么收，每一步都会留下痕迹。
+1. Record room tone and clean English references for the delivery your project needs.
+2. Compare voices on a script the speaker has never read, with candidate names hidden and playback levels matched.
+3. Generate takes locally and check for missed words, mispronunciations, and changes in voice between lines.
+4. Edit the voiced draft for spoken English and regenerate the changed lines.
+5. Set pauses, match levels, and export a finished WAV. Apply effects such as canyon echo, tape, or underwater voice where needed.
 
-开口是一个给 AI 助手（Claude Code、Codex 等）用的 skill，把这一整条流程交给它：
+[Skill entry point](SKILL.md) · [English script editing guide](docs/05_script-editing.md) · [Fish Audio Drama 3 on Apple silicon](docs/03_drama-studio.md)
 
-1. **录音与预处理**：先空录 5 秒量底噪，环境不行先换环境；清理参考，回声重时去混响。
-2. **分场景录参考**：讲解、聊天、讲故事、中英夹杂、有劲的开场，做什么内容用什么讲法。
-3. **克隆**：本地运行三个没有情绪开关、允许商用的开源模型（Qwen3-TTS、VoxCPM1.5、LongCat-AudioDiT），一句一句生成，每句 4 遍。
-4. **挑句**：另一个 AI 回听，先看念对，再看像不像，最后看和前后句协不协调。
-5. **改文案**：配出来听，哪句一听就是 AI 就改哪句；句子说完整、多用双字词、长短穿插、语气词和口头禅挑着放、成语俗语点到为止。
-6. **后期**：变速不变调、停顿按意思重排、逐句响度拉平、轻处理。
-7. **音效设计**（可选）：空谷回响、老式录音机、水下说话。
+## Install
 
-和只改稿子的去 AI 味工具不同，开口管的是从录音到成片的整条链。
-
-## 安装
-
-把这个仓库的地址发给你的 AI 助手，跟它说"帮我安装这个 skill"。或者手动：
+Give the repository to your assistant and ask it to install English-TTS, or run these commands from the repository root to install it for Claude Code.
 
 ```bash
-git clone https://github.com/syydaniel/kaikou ~/.claude/skills/kaikou
-pip install -r ~/.claude/skills/kaikou/tools/requirements.txt
-python ~/.claude/skills/kaikou/tools/doctor.py
+english_tts_dir=~/.claude/skills/english-tts
+mkdir -p "$english_tts_dir"
+cp -R SKILL.md AGENTS.md LICENSE agents docs tools "$english_tts_dir/"
+pip install -r "$english_tts_dir/tools/requirements.txt"
+python "$english_tts_dir/tools/doctor.py"
 ```
 
-然后跟 AI 说："用开口，帮我用自己的声音配这段旁白。"
+For another assistant, copy the skill into its skills directory as `english-tts`. Try asking, “Use $english-tts to narrate this explainer in my voice.”
 
-## 需要什么
+Local cloning and alignment were tested on Apple-silicon Macs with MLX. The first run downloads model weights. The bundled English recording session takes about 15 minutes, including retakes. Mandarin voice generation and script checks are available with `--lang zh`, and the recorder includes `tools/recorder/list_zh.json`.
 
-- 苹果芯片的 Mac（三个克隆模型通过 mlx-audio 本地运行；其他平台见 `tools/doctor.py` 给的替代办法）。
-- 大约 20 分钟的录音时间（手机语音备忘录就够）。
-- 不需要联网调用任何付费接口。
+## Related workflow
 
-## 目录
+English-TTS produces the narration. Kazi can use the finished narration and word timings to sync animation. [Kazi repository](https://github.com/syydaniel/kazi)
 
-```
-SKILL.md        给 AI 看的总说明
-docs/           每一步的规矩和原因
-tools/          录音页、参考清理、克隆、回听打分、稿子检查、停顿和变速、音效
-```
+## License
 
-## 和《卡字》的关系
-
-开口是《卡字》（让讲解动画卡在旁白的字上，https://github.com/syydaniel/kazi）的姊妹 skill。卡字管"画面跟着声音走"，开口管"声音本身像个人"。两个可以一起用：先用开口配出旁白，再交给卡字做画面。
-
-## 许可
-
-MIT。三个克隆模型各自的许可：Qwen3-TTS 和 VoxCPM 是 Apache-2.0，LongCat-AudioDiT 是 MIT，都允许商用；用之前请再看一眼它们的最新许可。克隆别人的声音之前，请先取得本人同意。
+English-TTS is MIT-licensed. Each model has its own license. Confirm that you have the speaker's consent before cloning someone else's voice. [English-TTS license](LICENSE)

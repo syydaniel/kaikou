@@ -1,17 +1,8 @@
-"""把你自己的录音变成克隆用的参考段（ref.wav + 一字不差的 ref.txt），顺便切出"像不像你"的对照句子。
+"""Clean and trim reference recordings for voice cloning.
 
-用法：python tools/ref_prep.py 朗读.wav [朗读2.wav ...] --script 朗读稿.txt --out ref_en [--lang en] [--rate 4.2]
-      python tools/ref_prep.py --free 随便说.wav [...] --out ref_en          没有稿子的录音（随便聊的）
-- 朗读稿：一句一行，# 开头的行和 [段落] 行跳过。读两遍、中途重读都没关系，每一句念在哪里会自己找出来。
-- --free 的录音用识别结果当逐字稿，只留切下来再识别一遍还对得上的段落。
-1. 量：采样率、峰值、削波、底噪、信噪比。
-2. 清理：去直流、70 Hz 高通；加 --wpe 时先去混响（看报告里的 tail_drop：字尾 120 毫秒内掉不到 8 dB 就试一下）；底噪高于 -62 dBFS 才做轻度降噪（最多压 12 dB）。不压缩、不均衡，声音保持原样。
-3. Whisper 逐词时间，找出每一句的位置，切点放在前后最安静的地方。
-4. 候选参考段：同一条录音里连着念的整句，6.5 到 15 秒，中间没有重读和多余的词。
-   打分：切下来再识别一遍要和文字对上（0.95 以上才进前排）、语速接近 --rate、8 到 13 秒最好、
-   0.7 秒以上的长停顿少、没有削波、音高有起伏。
-5. 写出 OUT/ref.wav（48 kHz 24 bit，-23 LUFS）和 ref.txt，备选 ref_2、ref_3；
-   OUT/like/：参考段以外的每一句（1.5 秒以上），给 voice.py --like 和 --voiceprint 用；OUT/report.md。
+Use one sentence per line in the transcript passed to --script. For unscripted
+recordings pass --free. The output includes ref.wav, its ref.txt transcript,
+alternative candidates, comparison clips, and a report.
 """
 import argparse, difflib, json, math, re
 from pathlib import Path
@@ -21,19 +12,19 @@ from scipy.signal import butter, sosfiltfilt
 import mlx_whisper
 
 ap = argparse.ArgumentParser()
-ap.add_argument("read", nargs="*", help="照着 --script 念的录音")
+ap.add_argument("read", nargs="*", help="Recordings read from the transcript in --script")
 ap.add_argument("--script", default="")
-ap.add_argument("--free", nargs="*", default=[], help="没有稿子的录音")
+ap.add_argument("--free", nargs="*", default=[], help="Unscripted recordings")
 ap.add_argument("--out", required=True)
 ap.add_argument("--lang", default="en", choices=["en", "zh"])
-ap.add_argument("--rate", type=float, default=0, help="目标语速，每秒音节数（中文是字数），不算停顿；默认英文 4.2、中文 4.5")
+ap.add_argument("--rate", type=float, default=0, help="Speech rate without pauses, in syllables/s (English) or characters/s (Mandarin)")
 ap.add_argument("--asr", default="mlx-community/whisper-large-v3-turbo")
 ap.add_argument("--top", type=int, default=3)
 ap.add_argument("--lufs", type=float, default=-23.0)
-ap.add_argument("--wpe", action="store_true", help="先用 WPE 去混响（房间尾音长时用；《AI 做视频工作流》四版盲听里这一版胜出）。需要 pip install nara_wpe")
+ap.add_argument("--wpe", action="store_true", help="Apply WPE dereverberation before cleanup (requires nara_wpe)")
 a = ap.parse_args()
-assert a.read or a.free, "至少给一条录音"
-assert not a.read or a.script, "照稿念的录音要给 --script"
+assert a.read or a.free, "Provide at least one recording."
+assert not a.read or a.script, "Provide --script for scripted recordings."
 EN = a.lang == "en"; RATE = a.rate or (4.2 if EN else 4.5)
 OUT = Path(a.out); LIKE = OUT/"like"; LIKE.mkdir(parents=True, exist_ok=True)
 for old in LIKE.glob("*.wav"): old.unlink()
@@ -234,7 +225,7 @@ top = []
 for c in scored:
     if all(c["file"] != t["file"] or c["e"] <= t["s"] or c["s"] >= t["e"] for t in top): top.append(c)
     if len(top) == a.top: break
-assert top, "没有找到 6.5 到 15 秒、连着念对的一段：多录一点，或者念慢一点、句子之间别重来"
+assert top, "No matching reference span of 6.5 to 15 seconds. Check the transcript and record a longer passage of complete sentences."
 for n, c in enumerate(top, 1):
     F = files[c["file"]]; name = "ref" if n == 1 else f"ref_{n}"
     sf.write(OUT/f"{name}.wav", level(fade(F["y"][int(c["s"]*F["sr"]):int(c["e"]*F["sr"])], F["sr"]), F["sr"]), F["sr"], subtype="PCM_24")
@@ -248,24 +239,25 @@ for k, r in enumerate(sorted(reads, key=lambda r: (r["file"], r["s"]))):
     F = files[r["file"]]; y = fade(F["y"][int(r["s"]*F["sr"]):int(r["e"]*F["sr"])], F["sr"])
     sf.write(LIKE/f"{Path(F['path']).stem}_{k:03d}.wav", level(y, F["sr"]), F["sr"], subtype="PCM_24"); n_like += 1
 
-L = ["# 参考录音：清理和切段报告", ""]
+L = ["# Reference preparation report", ""]
 for F in files:
     r, c, i = F["raw"], F["clean"], F["info"]
-    L += [f"## {Path(F['path']).name}" + ("（没有稿子）" if F["free"] else ""), "",
-          f"- 格式：{F['sr']} Hz，{i.subtype}，{i.channels} 声道，{len(F['y'])/F['sr']:.1f} 秒" + ("" if F["sr"] >= 44100 else "（**采样率偏低**）"),
-          f"- 原始：底噪 {r['floor']} dBFS，说话 {r['speech']} dBFS，信噪比约 {r['snr']} dB，峰值 {r['peak']} dBFS，"
-          f"削波 {r['clipped']} 个采样" + ("（**有削波，离话筒远一点或调小增益重录**）" if r["clipped"] > 10 else ""),
-          f"- 清理：去直流、70 Hz 高通" + ("、轻度降噪（最多压 12 dB）" if F["gated"] else "，底噪够低，没有降噪") + f"；之后底噪 {c['floor']} dBFS",
-          f"- 找到 {F['n_found']} 句" + ("" if F["free"] else f"（稿子 {len(SENTS)} 句）"), ""]
+    L += [f"## {Path(F['path']).name}" + (" (unscripted)" if F["free"] else ""), "",
+          f"- Format: {F['sr']} Hz, {i.subtype}, {i.channels} channels, {len(F['y'])/F['sr']:.1f} s" + ("" if F["sr"] >= 44100 else " (**low sample rate**)"),
+          f"- Original: floor {r['floor']} dBFS, speech {r['speech']} dBFS, SNR about {r['snr']} dB, peak {r['peak']} dBFS, "
+          f"tail drop {r['tail_drop']} dB, {r['clipped']} clipped samples"
+          + (" (**re-record farther from the mic or with less gain**)" if r["clipped"] > 10 else ""),
+          f"- Cleanup: DC removal, 70 Hz high-pass" + (", light noise reduction (up to 12 dB)" if F["gated"] else ", noise reduction skipped") + f". Cleaned noise floor: {c['floor']} dBFS",
+          f"- Matched {F['n_found']} lines" + ("" if F["free"] else f" ({len(SENTS)} in transcript)"), ""]
 if SENTS:
     miss = [s["j"]+1 for s in SENTS if not any(r["j"] == s["j"] for r in reads)]
-    if miss: L += [f"稿子里没找到的句子：第 {miss} 句（念错太多或者漏了）", ""]
-L += ["## 参考段", ""]
+    if miss: L += [f"Transcript lines without a match: {miss}", ""]
+L += ["## Reference clips", ""]
 for n, c in enumerate(top, 1):
-    L.append(f"- {'ref' if n == 1 else f'ref_{n}'}.wav：{Path(files[c['file']]['path']).name} {c['s']:.1f} 到 {c['e']:.1f} 秒，{c['dur']} 秒，"
-             f"语速 {c['rate']}（目标 {RATE}），识别吻合度 {c['asr']}，音高起伏 {c['st_std']} 半音，得分 {c['score']}")
-    L.append(f"  - 文字：{c['text']}")
-    if c["asr"] < .95: L.append(f"  - **识别出来是**：{c['heard']}（对不上，ref.txt 要按实际念的改）")
-L += ["", f"对照句子：{n_like} 段，在 `like/`（不含 ref.wav 那一段）。"]
+    L.append(f"- {'ref' if n == 1 else f'ref_{n}'}.wav from {Path(files[c['file']]['path']).name}, {c['s']:.1f}–{c['e']:.1f} s ({c['dur']} s). "
+             f"Rate {c['rate']} (target {RATE}), transcript match {c['asr']}, pitch spread {c['st_std']} semitones, score {c['score']}")
+    L.append(f"  - Transcript: {c['text']}")
+    if c["asr"] < .95: L.append(f"  - **ASR heard**: {c['heard']}. Listen and make the transcript match the audio.")
+L += ["", f"Comparison clips outside ref.wav: {n_like} in `like/`."]
 (OUT/"report.md").write_text("\n".join(L) + "\n", "utf-8")
 print("\n".join(L)); print("REF_PREP DONE")

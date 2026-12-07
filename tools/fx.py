@@ -1,15 +1,4 @@
-"""人声音效预设：空谷回响、老式录音机、水下说话。
-
-每种效果都是一条固定的处理链，全部用 numpy/scipy 算出来，不依赖音效素材，所以结果可复现，也能随 skill 一起分发。
-处理前后的响度保持一致（按 ITU-R BS.1770 量），套上效果不会忽大忽小。
-
-用法：
-  python tools/fx.py canyon 输入.wav 输出.wav
-  python tools/fx.py tape   输入.wav 输出.wav [--seed 3]
-  python tools/fx.py water  输入.wav 输出.wav
-  python tools/fx.py all    输入.wav 输出目录/
-参数都写在下面的 PRESETS 里，每个数字后面写了为什么。
-"""
+"""Apply canyon, tape, or underwater effects to a voice clip."""
 import argparse
 from pathlib import Path
 

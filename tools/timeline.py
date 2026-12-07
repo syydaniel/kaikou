@@ -1,34 +1,23 @@
-"""对时间：把逐句配音按停顿拼成一条，并用 Qwen3-ForcedAligner 给每个字标上起止时间。
-
-中文稿按字对齐，英文稿（没有汉字）按词对齐。
-用法：
-  逐句配音：python timeline.py <稿子.txt> <配音目录> <输出 timeline.json> [--wav 拼好的配音.wav] [--lead 1.6]
-  一整条现成录音：python timeline.py <稿子.txt> - <输出 timeline.json> --whole 录音.wav
-    （录音要和稿子一字不差；建议 5 分钟以内，更长的先按段切开。）
-输出里除了每句每字的时间，还有 keywords：稿子里 *关键词* 的起止时间，画面和检查都用它。
-- 配好的句子用真实时长和逐字对齐；还没配的句子按每秒 5 个字估算（real=false），方便先做画面。
-- 稿子里的 "@gap 0.6" 在上一句后面多停 0.6 秒；"@gap 22 demo" 再给这段空白起个名字，画面用来放别的声音。
-- 对齐结果按念法内容缓存在 <配音目录>/align/，稿子改了只重算改过的句子。
-- --pause-scale 0.8 把句间停顿整体缩短（配合 tempo.py 提速）。
-- --speech-gap：稿子里的停顿按"这句收声到下一句开口、听到的空白"算，配合 pace.py 规整过的配音用（推荐）。
-"""
-import argparse, hashlib, json, re
+"""Assemble narration clips and produce word and caption timings."""
+import argparse, json, re
 from pathlib import Path
 import numpy as np, soundfile as sf
+from drama import clip_key, is_section, performance_prompt, render_text, without_cues
 
 ap = argparse.ArgumentParser()
 ap.add_argument("script"); ap.add_argument("vodir"); ap.add_argument("out")
+ap.add_argument("--engine", choices=["qwen", "drama3"], default="qwen", help="Use drama3 for scripts with performance cues")
 ap.add_argument("--wav", default=""); ap.add_argument("--lead", type=float, default=1.6)
 ap.add_argument("--tail", type=float, default=3.0); ap.add_argument("--cps", type=float, default=5.0)
-ap.add_argument("--wps", type=float, default=2.6, help="英文稿还没配音时，按每秒几个词估时长")
+ap.add_argument("--wps", type=float, default=2.6, help="Words per second for unrecorded English lines")
 ap.add_argument("--aligner", default="Qwen/Qwen3-ForcedAligner-0.6B")
-ap.add_argument("--whole", default="", help="一整条现成录音，不用逐句配音")
-ap.add_argument("--speech-gap", action="store_true", help="句后停顿按听到的空白算：减掉这句句尾和下一句句首自带的静音（pace.py 写在每句的 json 里）")
-ap.add_argument("--pause-scale", type=float, default=1.0, help="句后停顿和不带名字的空当整体缩放；带名字的空当（演示、试听）不动")
+ap.add_argument("--whole", default="", help="Align an existing full recording")
+ap.add_argument("--speech-gap", action="store_true", help="Measure sentence gaps from speech offset to the next speech onset")
+ap.add_argument("--pause-scale", type=float, default=1.0, help="Scale sentence pauses and unnamed gaps")
 a = ap.parse_args()
+DRAMA = a.engine == "drama3"
 VO = Path(a.vodir if a.vodir != "-" else Path(a.out).parent/".kazi"); AL = VO/"align"; AL.mkdir(parents=True, exist_ok=True)
 SR = 24000
-key = lambda s: hashlib.sha1(s.encode("utf-8")).hexdigest()[:12]
 WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9\.\-']*|[㐀-鿿]")
 HAN = re.compile(r"[㐀-鿿]")
 lang = lambda s: "Chinese" if HAN.search(s) else "English"  # 稿子里没有汉字就按英文对齐（按词）
@@ -36,18 +25,28 @@ lang = lambda s: "Chinese" if HAN.search(s) else "English"  # 稿子里没有汉
 
 def parse(path):
     items, section, gaps = [], None, []
-    for raw in Path(path).read_text("utf-8").splitlines():
+    section_header = is_section if DRAMA else lambda line: line.startswith("[")
+    for line_number, raw in enumerate(Path(path).read_text("utf-8").splitlines(), 1):
         l = raw.strip()
         if not l or l.startswith("#"): continue
         if l.startswith("@gap"):
             parts = l.split(); gaps.append({"after": len(items), "dur": float(parts[1]), "name": parts[2] if len(parts) > 2 else None}); continue
-        if l.startswith("["): section = l[1:-1]; continue
+        if section_header(l):
+            section = l[1:-1]
+            continue
         pause = 0.4
         if "|" in l: l, p = l.rsplit("|", 1); pause = float(p); l = l.strip()
+        prompt = performance_prompt(l) if DRAMA else None
+        if DRAMA:
+            l = without_cues(l)
         pieces = [[x or z, y or z] for x, y, z in re.findall(r"\{([^}]*)=>([^}]*)\}|([^{}]+)", l)]
         pieces = [[x.replace("*", ""), y] for x, y in pieces]  # *词* 只标字幕关键词
         say = "".join(p[0] for p in pieces); show = "".join(p[1] for p in pieces).replace("*", "")
         items.append({"i": len(items)+1, "sec": section, "say": say, "show": show, "pause": pause, "pieces": pieces})
+        if DRAMA:
+            if not say.strip():
+                raise SystemExit(f"Line {line_number} needs spoken words alongside its performance cues.")
+            items[-1]["prompt"] = prompt
     return items, gaps
 
 
@@ -59,13 +58,14 @@ def units(s):
 aligner = None
 
 
-def align(wav, say):
+def align(wav, line):
     global aligner
-    c = AL/f"{key(say)}.json"
+    c = AL/f"{clip_key(line, wav)}.json"
     if c.exists(): return json.loads(c.read_text("utf-8"))
     if aligner is None:
         from mlx_audio.stt import load
         aligner = load(a.aligner)
+    say = line["say"]
     r = aligner.generate(str(wav), text=say, language=lang(say))
     out = [{"t": x["text"], "s": round(float(x["start"]), 3), "e": round(float(x["end"]), 3)} for x in r.segments] if hasattr(r, "segments") else [{"t": x.text, "s": x.start_time, "e": x.end_time} for x in r]
     c.write_text(json.dumps(out, ensure_ascii=False), "utf-8")
@@ -158,10 +158,13 @@ if a.whole:
     tmp = Path(tempfile.mkdtemp())/"whole.wav"
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-ac", "1", "-ar", str(SR), str(tmp)], check=True)
     y, _ = sf.read(tmp, dtype="float32"); total_dur = len(y)/SR
-    if total_dur > 300: print("提醒：录音超过 5 分钟，对齐可能不准，建议按段切开")
+    if total_dur > 300: print("Try aligning recordings longer than five minutes in sections.")
     SEP = "" if lang("".join(it["say"] for it in items)) == "Chinese" else " "  # 英文句子之间要留空格
     full = SEP.join(it["say"] for it in items)
-    al = align(tmp, full)
+    whole = {"say": full}
+    if DRAMA:
+        whole["prompt"] = SEP.join(render_text(it) for it in items)
+    al = align(tmp, whole)
     ut_all = snap_onsets(unit_times(full, total_dur, al), y, SR)
     k0 = 0
     for it in items:
@@ -185,17 +188,17 @@ def edge(i, k):
     m = VO/"lines"/f"L{i:03d}.json"
     if not m.exists(): return 0.0
     d = json.loads(m.read_text("utf-8"))
-    return float(d.get(k, 0.0)) if d["say"] == next((x["say"] for x in items if x["i"] == i), None) else 0.0
+    return float(d.get(k, 0.0)) if render_text(d) == next((render_text(x) for x in items if x["i"] == i), None) else 0.0
 
 
 for it in items_left:
     w = VO/"lines"/f"L{it['i']:03d}.wav"; mj = w.with_suffix(".json")
-    real = w.exists() and mj.exists() and json.loads(mj.read_text("utf-8"))["say"] == it["say"]
+    real = w.exists() and mj.exists() and render_text(json.loads(mj.read_text("utf-8"))) == render_text(it)
     if real:
         y, sr = sf.read(w, dtype="float32")
         if y.ndim > 1: y = y[:, 0]
         assert sr == SR, sr
-        dur = len(y)/sr; al = align(w, it["say"]); real_n += 1
+        dur = len(y)/sr; al = align(w, it); real_n += 1
     else:
         y = None; dur = max(0.8, len(units(it["say"]))/(a.cps if lang(it["say"]) == "Chinese" else a.wps)); al = None
     ut = unit_times(it["say"], dur, al)
@@ -229,4 +232,4 @@ if a.wav and not a.whole:
     buf = np.zeros(int(total*SR)+SR, np.float32)
     for st, y in chunks: i0 = int(round(st*SR)); buf[i0:i0+len(y)] += y
     sf.write(a.wav, buf[:int(total*SR)], SR, subtype="PCM_16")
-print(f"{len(lines)} 句，{real_n} 句是真实配音，总长 {total:.1f} 秒（{total/60:.2f} 分）")
+print(f"{len(lines)} lines ({real_n} with audio), {total:.1f} s total ({total/60:.2f} min)")

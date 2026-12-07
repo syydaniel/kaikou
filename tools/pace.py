@@ -1,22 +1,8 @@
-"""停顿规整：让每处停顿听起来都是该停的长度。
-
-为什么要单独做：配音模型每句开头结尾自带的静音长短不一（0 到 0.5 秒），句子里的逗号有时一口气念过去，有时又拖很久。
-稿子里写"这句后面停 0.3 秒"，实际听到的空白可能是 0.2 秒，也可能是 1 秒，有的段落就显得太挤，有的又太松。
-
-做三件事，都只动静音，不动念出来的声音：
-1. 句首句尾：按音量找出真正开口和收声的位置，前面只留 0.04 秒、后面只留 0.08 秒静音，记下来交给 timeline.py。
-   timeline.py 加 --speech-gap 后，稿子里的"| 0.5"就是"这句收声到下一句开口，听到的空白是 0.5 秒"。
-2. 句内标点：逗号、顿号、冒号、分号、句号、问号处，量出实际的静音长度，短了就在静音最深处补一段，长了就从静音中间剪掉一段。
-3. 字的时间跟着挪：补了多少、剪了多少，后面每个字的对齐时间就加减多少，不用重新对齐。
-
-用法（顺序不能换：第 2 步要用第 1 步对齐出来的字的时间，没有对齐结果，句内停顿一处都不会改）：
-  1. python tools/timeline.py vo/script.txt vo/fast vo/fast/tl_align.json --speech-gap   先把提速后的句子对齐，写进 vo/fast/align/
-  2. python tools/pace.py vo/fast vo/paced [--report vo/paced_report.tsv]
-  3. python tools/timeline.py vo/script.txt vo/paced <timeline.json> --wav <narration.wav> --speech-gap
-"""
-import argparse, hashlib, json, re, shutil
+"""Trim clip edges and adjust existing pauses using word timings from timeline.py."""
+import argparse, json, re, shutil
 from pathlib import Path
 import numpy as np, soundfile as sf
+from drama import clip_key
 
 ap = argparse.ArgumentParser()
 ap.add_argument("src"); ap.add_argument("dst")
@@ -25,11 +11,11 @@ ap.add_argument("--head", type=float, default=0.04); ap.add_argument("--tail", t
 a = ap.parse_args()
 SRC, DST = Path(a.src), Path(a.dst)
 for d in ("lines", "align"): (DST/d).mkdir(parents=True, exist_ok=True)
-key = lambda s: hashlib.sha1(s.encode("utf-8")).hexdigest()[:12]
 WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9\.\-']*|[㐀-鿿]")
 # 句内标点处的静音（秒，按最终语速）：最短，最长
 RULE = {"，": (0.14, 0.32), ",": (0.14, 0.32), "、": (0.06, 0.18), "：": (0.16, 0.36), "；": (0.24, 0.42),
         "。": (0.30, 0.48), "？": (0.30, 0.48), "！": (0.30, 0.48)}
+RULE.update({":": RULE["："], ";": RULE["；"], "?": RULE["？"], "!": RULE["！"]})
 HOP = 0.01
 THR_IN = -32.0  # 句内停顿：换气声听起来也是"停"，所以门槛放宽，比响的部分低 32 dB 就算
 THR = -40.0  # 比全句响的部分（95 分位）低 40 dB 以下算静音；量静音、找开口都用这个标准
@@ -72,8 +58,10 @@ def fade_join(y, cut_s, cut_e, insert, sr):
 
 rows, n, no_al = [], 0, 0
 for meta in sorted((SRC/"lines").glob("L*.json")):
-    d = json.loads(meta.read_text("utf-8")); k = key(d["say"])
-    y, sr = sf.read(meta.with_suffix(".wav"), dtype="float32")
+    d = json.loads(meta.read_text("utf-8"))
+    wav = meta.with_suffix(".wav")
+    k = clip_key(d, wav)
+    y, sr = sf.read(wav, dtype="float32")
     if y.ndim > 1: y = y[:, 0]
     alp = SRC/"align"/f"{k}.json"
     al = json.loads(alp.read_text("utf-8")) if alp.exists() else []
@@ -153,20 +141,21 @@ for meta in sorted((SRC/"lines").glob("L*.json")):
         al2[0]["s"] = round(on32 if abs(al2[0]["s"] - on32) > 0.04 else max(al2[0]["s"], head), 3)
         al2[0]["s"] = round(min(al2[0]["s"], al2[0]["e"] - 0.03), 3)
         al2[-1]["e"] = round(min(al2[-1]["e"], len(y)/sr - tail), 3)
-    sf.write(DST/"lines"/meta.with_suffix(".wav").name, y, sr, subtype="PCM_16")
+    output = DST/"lines"/wav.name
+    sf.write(output, y, sr, subtype="PCM_16")
     (DST/"lines"/meta.name).write_text(json.dumps({**d, "dur": round(len(y)/sr, 3), "head": head, "tail": tail, "paced": len(edits)},
                                                   ensure_ascii=False), "utf-8")
-    if al: (DST/"align"/f"{k}.json").write_text(json.dumps(al2, ensure_ascii=False), "utf-8")
+    if al: (DST/"align"/f"{clip_key(d, output)}.json").write_text(json.dumps(al2, ensure_ascii=False), "utf-8")
     n += 1
 have = {m.name for m in (SRC/"lines").glob("L*.*")}
 for m in (DST/"lines").glob("L*.*"):
     if m.name not in have: m.unlink()
 if a.report:
     with open(a.report, "w", encoding="utf-8") as fo:
-        fo.write("句\t标点\t原来静音\t改后静音\n")
+        fo.write("line\tpunctuation\toriginal_pause_s\tadjusted_pause_s\n")
         for r in rows: fo.write("\t".join(map(str, r)) + "\n")
 fix_short = sum(1 for r in rows if r[3] > r[2]); fix_long = len(rows) - fix_short
-print(f"{n} 句；句内停顿补长 {fix_short} 处，剪短 {fix_long} 处")
+print(f"{n} lines. Extended {fix_short} pauses and shortened {fix_long}.")
 if no_al:
-    print(f"注意：{no_al} 句在 {SRC/'align'} 里没有对齐结果，这些句子只修了句首句尾，句内停顿没动。"
-          f"先跑 timeline.py <稿子> {SRC} <任意.json> --speech-gap 对齐，再重跑这一步。")
+    print(f"Trimmed clip edges only for {no_al} lines with missing timings in {SRC/'align'}. "
+          f"Run timeline.py script.txt {SRC} align.json before pacing within those lines.")
