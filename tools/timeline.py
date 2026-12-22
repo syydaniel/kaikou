@@ -8,7 +8,7 @@
 输出里除了每句每字的时间，还有 keywords：稿子里 *关键词* 的起止时间，画面和检查都用它。
 - 配好的句子用真实时长和逐字对齐；还没配的句子按每秒 5 个字估算（real=false），方便先做画面。
 - 稿子里的 "@gap 0.6" 在上一句后面多停 0.6 秒；"@gap 22 demo" 再给这段空白起个名字，画面用来放别的声音。
-- 对齐结果按念法内容缓存在 <配音目录>/align/，稿子改了只重算改过的句子。
+- 对齐结果按念法和声音内容缓存在 <配音目录>/align/，只重算改过的、重配过的句子。
 - --pause-scale 0.8 把句间停顿整体缩短（配合 tempo.py 提速）。
 - --speech-gap：稿子里的停顿按"这句收声到下一句开口、听到的空白"算，配合 pace.py 规整过的配音用（推荐）。
 """
@@ -29,6 +29,7 @@ a = ap.parse_args()
 VO = Path(a.vodir if a.vodir != "-" else Path(a.out).parent/".kazi"); AL = VO/"align"; AL.mkdir(parents=True, exist_ok=True)
 SR = 24000
 key = lambda s: hashlib.sha1(s.encode("utf-8")).hexdigest()[:12]
+digest = lambda p: hashlib.sha1(Path(p).read_bytes()).hexdigest()[:12]   # 同一句重配过，字没变声音变了：缓存名里带上声音内容
 WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9\.\-']*|[㐀-鿿]")
 HAN = re.compile(r"[㐀-鿿]")
 lang = lambda s: "Chinese" if HAN.search(s) else "English"  # 稿子里没有汉字就按英文对齐（按词）
@@ -61,7 +62,7 @@ aligner = None
 
 def align(wav, say):
     global aligner
-    c = AL/f"{key(say)}.json"
+    c = AL/f"{key(say)}_{digest(wav)}.json"
     if c.exists(): return json.loads(c.read_text("utf-8"))
     if aligner is None:
         from mlx_audio.stt import load

@@ -2,6 +2,8 @@
 （从《卡字》的同名工具改来：念对的比例改成逐字和拼音取高的那个，同音字不再冤枉念对的那一遍。）
 
 用法：python voice.py <稿子.txt> <输出目录> [--takes 4] [--only 1,2,5] [--lang en]
+- --only 3,7：只重配点名的几句。点了名就重新念，不用上次存的那一遍；配 --takes 8 多念几遍。
+- --redo：全部重新念，一句都不沿用。
 - --lang en：念英文稿。语音识别、语速打分都按英文来。参考录音最好也是你自己说的英文（tools/ref_prep.py 切），
   中文参考也能念，但像你的程度低一截，偶尔整句声音变样。
 - --like 录音或文件夹：你本人用这门语言说话的录音（ref_prep.py 的 like/）。每遍量和它们的声纹相似度，挑最像你的。
@@ -17,7 +19,7 @@
   整段念的语调是连着的，比一句一句念自然；句间停顿交给 pace.py / timeline.py 按稿子定。
 - --fit-rate：挑好的那遍整体变速到 --rate（变速不变调，最多 ±12%），句内超过 0.45 秒的停顿缩短。一口气念会比逐句念快一成左右。
 - 稿子格式：一句一行；[段落名] 开新段；{念法=>字幕}；行尾 "| 0.4" 是句后停顿秒数。
-- 可以断点续跑：念法和声音（参考段、声纹）都没变的句子直接跳过。所有遍都留在 takes/，方便换耳朵挑。
+- 可以断点续跑：念法和声音（参考段、声纹）都没变的句子沿用上次的，会打印出来。所有遍都留在 takes/，方便换耳朵挑。
 """
 import argparse, datetime, difflib, hashlib, json, math, re, shutil, subprocess, tempfile, time
 from pathlib import Path
@@ -31,6 +33,7 @@ ap.add_argument("script"); ap.add_argument("out")
 ap.add_argument("--ref", default=str(Path(__file__).with_name("ref.wav")))
 ap.add_argument("--takes", type=int, default=4)
 ap.add_argument("--only", default="")
+ap.add_argument("--redo", action="store_true")
 ap.add_argument("--model", default="mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16")
 ap.add_argument("--asr", default="mlx-community/whisper-large-v3-turbo")
 ap.add_argument("--hint", default="")
@@ -84,7 +87,7 @@ VOICE.update({k: v for k, v in (("temperature", a.temperature), ("chunk_words", 
                                  ("fit_rate", a.rate if a.fit_rate else 0)) if v})
 if EN and REF_TEXT and re.search(r"[一-鿿]", REF_TEXT):
     print("注意：参考录音是中文的。用中文参考念英文，像你的程度低一截，偶尔整句声音变样；"
-          "最好录一段英文参考，见 docs/02_配音.md 的「英文片」。", flush=True)
+          "最好录一段英文参考，用 tools/ref_prep.py --lang en 切。", flush=True)
 
 
 def parse(path):
@@ -245,6 +248,7 @@ def likeness(y, sr):
 
 items = parse(a.script)
 only = {int(x) for x in a.only.split(",") if x}
+fresh = a.redo or bool(only)   # 点名重配的、--redo 的，不看缓存；念完 put() 会把缓存换成新的
 # 按念法内容缓存：稿子里插句、删句以后，序号会变，但念过的句子不用重念
 CACHE = OUT/"cache"; CACHE.mkdir(exist_ok=True)
 key = lambda s: hashlib.sha1(s.encode("utf-8")).hexdigest()[:12]
@@ -258,6 +262,7 @@ SR = 24000
 
 def cached_of(it):
     """以前没记声音的缓存照旧能用；记了声音的，要同一个声音才能用"""
+    if fresh: return None
     c = CACHE/key(it["say"]); j = c.with_suffix(".json")
     d = json.loads(j.read_text("utf-8")) if j.exists() else None
     return d if d and c.with_suffix(".wav").exists() and d.get("voice", VOICE) == VOICE else None
@@ -266,6 +271,7 @@ def cached_of(it):
 def from_cache(it, d):
     shutil.copy((CACHE/key(it["say"])).with_suffix(".wav"), LINES/f"L{it['i']:03d}.wav")
     (LINES/f"L{it['i']:03d}.json").write_text(json.dumps({**d, **it}, ensure_ascii=False), "utf-8")
+    print(f"第 {it['i']} 句沿用上次的", flush=True)
 
 
 def put(it, y, sr, info):
@@ -423,7 +429,7 @@ def run_chunk(g):
         if info["ratio"] < .98: print(f"  注意：第 {it['i']} 句听着像「{heard}」，稿子是「{it['say']}」，听一下", flush=True)
     print(tag, g[0]["section"], f"{len(g)} 句", "ratio", best["ratio"], "stumbles", best["stumbles"], "rate", best["chunk_rate"], "x", f,
           "|", best["heard"][:60], f"[{round(time.time()-t0)}s]", flush=True)
-    if best["ratio"] < .95: print(f"  注意：{tag} 这组 {a.takes} 遍都没念对（最好 {best['ratio']}），听一下或加 --takes 再跑", flush=True)
+    if best["ratio"] < .95: print(f"  注意：{tag} 这组 {a.takes} 遍都没念对（最好 {best['ratio']}），听一下，或者 --only {g[0]['i']} --takes {a.takes*2} 重配这一组", flush=True)
 
 
 if a.chunk_words:
@@ -471,7 +477,7 @@ for it in ([] if a.chunk_words else items):
         info.update(dur=round(len(y)/best["sr"], 3), syl_rate=round(syllables(it["say"])/speech_secs(y, best["sr"]), 2))
     put(it, y, best["sr"], info)
     if best.get("end_db", -99) > -30 or best.get("decay_ms", 999) < 25:
-        print(f"  注意：第 {it['i']} 句 {a.takes} 遍的收尾都不干净（结尾 {best['end_db']} dB，落下 {best['decay_ms']} 毫秒），加 --takes 重配这一句", flush=True)
+        print(f"  注意：第 {it['i']} 句 {a.takes} 遍的收尾都不干净（结尾 {best['end_db']} dB，落下 {best['decay_ms']} 毫秒），可以 --only {it['i']} --takes {a.takes*2} 重配这一句", flush=True)
     print(it["i"], it["section"], info["dur"], "s", info.get("syl_rate", best["cps"]), "syl/s" if EN else "cps",
           "ratio", best["ratio"], *(["like", best["like"]] if LIKE else []), "|", best["heard"][:60],
           f"[{round(time.time()-t0)}s]", flush=True)

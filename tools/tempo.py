@@ -5,8 +5,8 @@
 实测 12 句：atempo 1.07 倍后语音识别吻合度 0.943，和原声 0.943 一样；Rubber Band R3 是 0.934，R2 是 0.939。
 对齐结果直接按比例缩放（变速的时间映射是均匀的），不用重新对齐。
 
-用法：python vo/tempo.py vo/main vo/fast --tempo 1.07
-之后：python vo/timeline.py vo/script.txt vo/fast <timeline.json> --pause-scale 0.8
+用法：python tools/tempo.py vo vo/fast --tempo 1.07
+之后：python tools/timeline.py script.txt vo/fast <timeline.json> --pause-scale 0.8
 """
 import argparse, hashlib, json, shutil, subprocess
 from pathlib import Path
@@ -18,12 +18,13 @@ a = ap.parse_args()
 SRC, DST = Path(a.src), Path(a.dst)
 for d in ("lines", "align", "cache"): (DST/d).mkdir(parents=True, exist_ok=True)
 key = lambda s: hashlib.sha1(s.encode("utf-8")).hexdigest()[:12]
+digest = lambda p: hashlib.sha1(Path(p).read_bytes()).hexdigest()[:12]   # 同一句重配过，字没变声音变了：缓存名里带上声音内容
 tag = f"at{a.tempo:.3f}"
 
 n_new = 0
 for meta in sorted((SRC/"lines").glob("L*.json")):
     d = json.loads(meta.read_text("utf-8")); k = key(d["say"])
-    wav = meta.with_suffix(".wav"); c = DST/"cache"/f"{k}_{tag}.wav"
+    wav = meta.with_suffix(".wav"); h = digest(wav); c = DST/"cache"/f"{k}_{h}_{tag}.wav"
     if not c.exists():
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(wav), "-af", f"atempo={a.tempo}", "-c:a", "pcm_s16le", str(c)], check=True)
         n_new += 1
@@ -31,10 +32,10 @@ for meta in sorted((SRC/"lines").glob("L*.json")):
     d2 = {**d, "tempo": a.tempo}
     if "dur" in d2: d2["dur"] = round(d2["dur"]/a.tempo, 3)
     (DST/"lines"/meta.name).write_text(json.dumps(d2, ensure_ascii=False), "utf-8")
-    al = SRC/"align"/f"{k}.json"
+    al = SRC/"align"/f"{k}_{h}.json"
     if al.exists():
         segs = json.loads(al.read_text("utf-8"))
-        (DST/"align"/f"{k}.json").write_text(json.dumps([{**s, "s": round(s["s"]/a.tempo, 3), "e": round(s["e"]/a.tempo, 3)} for s in segs],
+        (DST/"align"/f"{k}_{digest(c)}.json").write_text(json.dumps([{**s, "s": round(s["s"]/a.tempo, 3), "e": round(s["e"]/a.tempo, 3)} for s in segs],
                                                          ensure_ascii=False), "utf-8")
 # 已经不在稿子里的旧句子（序号比现在多出来的）删掉，免得 timeline 误用
 have = {m.name for m in (SRC/"lines").glob("L*.*")}

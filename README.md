@@ -21,12 +21,14 @@
 
 ## 安装
 
-把这个仓库的地址发给你的 AI 助手，让它装。自己动手是这样：
+把这个仓库的地址发给你的 AI 助手，让它装。自己动手的话，先装好 uv 和 ffmpeg（`brew install uv ffmpeg`），再跑这几行：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/syydaniel/skills/main/install.sh | bash -s -- kaikou
-pip install -r ~/.claude/skills/kaikou/tools/requirements.txt
-python ~/.claude/skills/kaikou/tools/doctor.py
+cd ~/.claude/skills/kaikou
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -r tools/requirements.txt
+.venv/bin/python tools/doctor.py
 ```
 
 然后说「用开口，帮我用自己的声音配这段旁白」就开始了。先准备大约 20 分钟录音，手机的语音备忘录就能录。

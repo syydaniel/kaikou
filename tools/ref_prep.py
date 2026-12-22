@@ -1,8 +1,8 @@
 """把你自己的录音变成克隆用的参考段（ref.wav + 一字不差的 ref.txt），顺便切出"像不像你"的对照句子。
 
-用法：python tools/ref_prep.py 朗读.wav [朗读2.wav ...] --script 朗读稿.txt --out ref_en [--lang en] [--rate 4.2]
-      python tools/ref_prep.py --free 随便说.wav [...] --out ref_en          没有稿子的录音（随便聊的）
-- 朗读稿：一句一行，# 开头的行和 [段落] 行跳过。读两遍、中途重读都没关系，每一句念在哪里会自己找出来。
+用法：python tools/ref_prep.py 朗读.wav [朗读2.wav ...] --script 朗读稿.txt --out ref/讲解 [--lang en] [--rate 4.2]
+      python tools/ref_prep.py --free 随便说.wav [...] --out ref/随便说       没有稿子的录音（随便聊的）
+- 朗读稿：一句一行；整段写成一行的（录音页存的就是这样）按 。？！ 切开。# 开头的行和 [段落] 行跳过。读两遍、中途重读都没关系，每一句念在哪里会自己找出来。
 - --free 的录音用识别结果当逐字稿，只留切下来再识别一遍还对得上的段落。
 1. 量：采样率、峰值、削波、底噪、信噪比。
 2. 清理：去直流、70 Hz 高通；加 --wpe 时先去混响（看报告里的 tail_drop：字尾 120 毫秒内掉不到 8 dB 就试一下）；底噪高于 -62 dBFS 才做轻度降噪（最多压 12 dB）。不压缩、不均衡，声音保持原样。
@@ -25,7 +25,7 @@ ap.add_argument("read", nargs="*", help="照着 --script 念的录音")
 ap.add_argument("--script", default="")
 ap.add_argument("--free", nargs="*", default=[], help="没有稿子的录音")
 ap.add_argument("--out", required=True)
-ap.add_argument("--lang", default="en", choices=["en", "zh"])
+ap.add_argument("--lang", default="zh", choices=["en", "zh"])
 ap.add_argument("--rate", type=float, default=0, help="目标语速，每秒音节数（中文是字数），不算停顿；默认英文 4.2、中文 4.5")
 ap.add_argument("--asr", default="mlx-community/whisper-large-v3-turbo")
 ap.add_argument("--top", type=int, default=3)
@@ -158,11 +158,20 @@ def hear(y, sr):
     p.unlink(); return t
 
 
+def split_line(l):
+    """一行里有好几句就按句末标点切开；不到 5 个字的（「对吧？」）跟着旁边那句走，太短了在识别结果里容易认错地方"""
+    out = []
+    for s in re.findall(r"[^。？！]+[。？！」』”’）]*", l):
+        if out and min(len(norm(out[-1])), len(norm(s))) < 5: out[-1] += s
+        else: out.append(s.strip())
+    return out or [l]
+
 SENTS = []
 if a.script:
     for raw in Path(a.script).read_text("utf-8").splitlines():
         l = raw.strip()
-        if l and not l.startswith(("#", "[")): SENTS.append({"j": len(SENTS), "text": l, "n": norm(l)})
+        if l and not l.startswith(("#", "[")):
+            for s in split_line(l): SENTS.append({"j": len(SENTS), "text": s, "n": norm(s)})
 
 files, reads = [], []
 for fi, (p, free) in enumerate([(p, False) for p in a.read] + [(p, True) for p in a.free]):

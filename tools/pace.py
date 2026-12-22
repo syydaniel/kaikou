@@ -26,6 +26,7 @@ a = ap.parse_args()
 SRC, DST = Path(a.src), Path(a.dst)
 for d in ("lines", "align"): (DST/d).mkdir(parents=True, exist_ok=True)
 key = lambda s: hashlib.sha1(s.encode("utf-8")).hexdigest()[:12]
+digest = lambda p: hashlib.sha1(Path(p).read_bytes()).hexdigest()[:12]   # 同一句重配过，字没变声音变了：缓存名里带上声音内容
 WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9\.\-']*|[㐀-鿿]")
 # 句内标点处的静音（秒，按最终语速）：最短，最长
 RULE = {"，": (0.14, 0.32), ",": (0.14, 0.32), "、": (0.06, 0.18), "：": (0.16, 0.36), "；": (0.24, 0.42),
@@ -75,7 +76,7 @@ for meta in sorted((SRC/"lines").glob("L*.json")):
     d = json.loads(meta.read_text("utf-8")); k = key(d["say"])
     y, sr = sf.read(meta.with_suffix(".wav"), dtype="float32")
     if y.ndim > 1: y = y[:, 0]
-    alp = SRC/"align"/f"{k}.json"
+    alp = SRC/"align"/f"{k}_{digest(meta.with_suffix('.wav'))}.json"
     al = json.loads(alp.read_text("utf-8")) if alp.exists() else []
     no_al += not al
     say = d["say"]
@@ -156,7 +157,7 @@ for meta in sorted((SRC/"lines").glob("L*.json")):
     sf.write(DST/"lines"/meta.with_suffix(".wav").name, y, sr, subtype="PCM_16")
     (DST/"lines"/meta.name).write_text(json.dumps({**d, "dur": round(len(y)/sr, 3), "head": head, "tail": tail, "paced": len(edits)},
                                                   ensure_ascii=False), "utf-8")
-    if al: (DST/"align"/f"{k}.json").write_text(json.dumps(al2, ensure_ascii=False), "utf-8")
+    if al: (DST/"align"/f"{k}_{digest(DST/'lines'/meta.with_suffix('.wav').name)}.json").write_text(json.dumps(al2, ensure_ascii=False), "utf-8")
     n += 1
 have = {m.name for m in (SRC/"lines").glob("L*.*")}
 for m in (DST/"lines").glob("L*.*"):
