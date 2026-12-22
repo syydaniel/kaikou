@@ -1,20 +1,20 @@
 # Kaikou 开口
 
-Record voice-overs with a clone of your own voice, and get them close to how you actually talk.
+Voice-overs in your own cloned voice.
 
-Open-source voice cloning is good now, but the same person using the same model can still get very different results. Most of the difference comes from outside the model: the room you recorded in, how you spoke in the reference clip, which take you kept, how the script reads aloud, and how the audio was finished.
+My first attempt was ten seconds recorded on a phone, a script straight from an AI, one take, done. It sounded exactly like that.
 
-Kaikou is a skill for AI coding assistants (Claude Code, Codex and others). It takes you through these steps:
+I never changed the model after that. What changed was everything around it, and that is what this skill walks your assistant (Claude Code, Codex) through. A few things I only learned by getting them wrong:
 
-1. Record. Start with 5 seconds of room tone to measure the noise floor. If the reference clip has echo, remove it first.
-2. Record a reference for each kind of delivery: explaining, chatting, storytelling, English mixed with numbers, an energetic opener. Use the one that fits the content.
-3. Clone. Three open-source models that allow commercial use (Qwen3-TTS, VoxCPM1.5, LongCat-AudioDiT) run on your machine. None of them has an emotion switch. Each sentence gets four takes.
-4. Pick takes. Another AI listens back and checks for misread words, then for how much it sounds like you, then for how well it fits the lines around it.
-5. Fix the script. Listen to the draft and rewrite the lines that sound machine-written. These rules are mainly for Chinese: finish your sentences, prefer two-character words, vary the length, and go easy on particles, catchphrases and idioms.
-6. Finish the audio. Change speed without changing pitch, reset the pauses by meaning, match loudness line by line, and keep other processing light.
-7. Add a voice effect if you need one: canyon echo, old tape recorder, underwater.
+- The clone copies whatever is in the reference: the air conditioner, the echo, the phone's own noise reduction. Record five seconds of silence first and see if the room is usable.
+- I assumed an explainer needed the "explaining" reference. In a blind listen, the chatty one won.
+- Out of four takes of a line, one or two are usable. The model doesn't know when it misreads a word, so a second model transcribes every take and compares it with the script.
+- If the voice already sounds like you and the line still sounds like AI, it's the script. For that part alone, [Renwei](https://github.com/syydaniel/renwei) is enough.
+- Leave the ends of sentences alone. I once trimmed them too tight and every last word sounded cut in half.
 
-If you only want to edit the script, [Renwei](https://github.com/syydaniel/renwei) is enough.
+It uses Qwen3-TTS, VoxCPM1.5 and LongCat-AudioDiT, all open source, all fine for commercial use, all running on your own machine. There are also three voice effects, canyon echo, old tape recorder and underwater.
+
+The script-editing rules are written for Chinese.
 
 ## Install
 
